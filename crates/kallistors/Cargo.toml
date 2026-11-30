@@ -17,24 +17,24 @@ name = "kallistors"
 path = "src/main.rs"
 
 [dependencies]
-anyhow = "1.0.104"
-clap = { version = "4.6.7", features = ["derive"] }
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
 thiserror = "2.0.21"
-croaring-sys = "5.2.2"
+croaring-sys = "5.5.5"
 boomphf = "0.6.0"
 strength_reduce = "0.2.4"
-flate2 = { version = "1.1.10", default-features = false, features = ["zlib-rs"] }
-hdf5-pure = "0.47.0"
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
+hdf5-pure = "0.48.0"
 rayon = "1.12.0"
 crossbeam-channel = "0.5.17"
 time = { version = "0.3.55", features = ["formatting", "local-offset"] }
 mimalloc = { version = "0.1.52", features = ["local_dynamic_tls"] }
 libmimalloc-sys = { version = "0.1.49", features = ["extended", "local_dynamic_tls"] }
-noodles-bam = "0.96.0"
-noodles-bgzf = "0.52.0"
+noodles-bam = "0.99.0"
+noodles-bgzf = "0.53.0"
 noodles-core = "0.21.0"
-noodles-csi = "0.62.0"
-noodles-sam = "0.91.0"
+noodles-csi = "0.63.0"
+noodles-sam = "0.94.0"
 rdst = "0.20.14"
 memchr = "2.8.3"
 
@@ -43,4 +43,4 @@ tempfile = "3.27.0"
 serde_json = "1.0.154"
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
-libc = "0.2.190"
+libc = "0.2.191"

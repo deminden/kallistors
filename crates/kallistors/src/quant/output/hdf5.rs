@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::fs;
 use std::path::Path;
 
-use hdf5_pure::{CharacterSet, DatasetBuilder, Datatype, FileBuilder, StringPadding};
+use hdf5_pure::{CharacterSet, DatasetBuilder, Datatype, DeflateLevel, FileBuilder, StringPadding};
 
 use super::super::QuantResult;
 use crate::{Error, Result};
@@ -135,11 +135,10 @@ fn write_h5_string_vec(dataset: &mut DatasetBuilder, values: &[&str]) {
 
 fn set_h5_chunking(dataset: &mut DatasetBuilder, len: usize) {
     if len > 0 {
-        // Bound the compression working set and avoid three-byte dimensions,
-        // which hdf5-pure 0.47 encodes with four bytes and HDF5 2.0 rejects.
+        // Bound the compression working set.
         dataset
             .with_chunks(&[len.min(16_384) as u64])
-            .with_deflate(1);
+            .with_deflate(DeflateLevel::One);
     }
 }
 

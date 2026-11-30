@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Read concatenated gzip FASTA during index construction.
+- Update direct dependencies and refresh the lockfile while retaining Rust 1.97 support.
 
 ## 0.6.2
 
