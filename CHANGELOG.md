@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Read concatenated gzip FASTA during index construction.
+
 ## 0.6.2
 
 ### Reproducibility

@@ -1,7 +1,9 @@
 use std::assert_matches;
 use std::collections::HashSet;
 use std::fs;
+use std::io::{ErrorKind, Read};
 
+use flate2::{Compression, read::GzEncoder};
 use kallistors::Error;
 use kallistors::index::{
     Index, IndexBuildOptions, bifrost::encode_minimizer_rep, build_index, build_index_with_report,
@@ -9,20 +11,18 @@ use kallistors::index::{
 };
 use kallistors::pseudoalign::build_bifrost_index_with_kmer;
 
+const INDEX_FASTA: &[u8] = b">tx2
+ACGTGCACTGATCGTACGATCGTACGTTAGCTAGCTAGGCTAGCATCGATCGATGCTAGCTAGCTGACT
+>tx1
+TTGACCGTAGCTAGGATCCGATCGTACGATCGTAGCTAGCTAACGTTAGCTAGGCTACGATCGATCGT
+";
+
 #[test]
 fn builds_loadable_v13_index_from_fasta() {
     let dir = tempfile::tempdir().expect("tempdir");
     let fasta = dir.path().join("transcripts.fa");
     let index = dir.path().join("transcripts.idx");
-    fs::write(
-        &fasta,
-        b">tx1
-ACGTGCACTGATCGTACGATCGTACGTTAGCTAGCTAGGCTAGCATCGATCGATGCTAGCTAGCTGACT
->tx2
-TTGACCGTAGCTAGGATCCGATCGTACGATCGTAGCTAGCTAACGTTAGCTAGGCTACGATCGATCGT
-",
-    )
-    .expect("write fasta");
+    fs::write(&fasta, INDEX_FASTA).expect("write fasta");
 
     let report = build_index_with_report(
         &index,
@@ -56,13 +56,13 @@ TTGACCGTAGCTAGGATCCGATCGTACGATCGTAGCTAGCTAACGTTAGCTAGGCTACGATCGATCGT
     assert_eq!(meta.minimizer_len, Some(23));
     assert!(meta.unitigs.expect("unitigs") < meta.kmers.expect("kmers"));
     assert_eq!(meta.transcripts.len(), 2);
-    assert_eq!(meta.transcripts[0].name, "tx1");
-    assert_eq!(meta.transcripts[1].name, "tx2");
+    assert_eq!(meta.transcripts[0].name, "tx2");
+    assert_eq!(meta.transcripts[1].name, "tx1");
 
     let bifrost = build_bifrost_index_with_kmer(&index).expect("load bifrost index");
     assert_eq!(bifrost.k, 31);
     assert_eq!(bifrost.g, 23);
-    assert_eq!(bifrost.transcript_names, ["tx1", "tx2"]);
+    assert_eq!(bifrost.transcript_names, ["tx2", "tx1"]);
     assert!(
         bifrost
             .kmer_index
@@ -76,19 +76,109 @@ TTGACCGTAGCTAGGATCCGATCGTACGATCGTAGCTAGCTAACGTTAGCTAGGCTACGATCGATCGT
 }
 
 #[test]
+fn gzip_members_preserve_index_bytes_and_transcript_order() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let index = dir.path().join("transcripts.idx");
+    let (first, second) = fasta_records();
+    let inputs = [
+        ("plain.fa", INDEX_FASTA.to_vec()),
+        ("single.fa.gz", gzip_members(&[INDEX_FASTA])),
+        (
+            "concatenated.fa.gz",
+            gzip_members(&[&first[..3], &first[3..23], &first[23..], second]),
+        ),
+    ];
+    let mut expected = None;
+    for (name, contents) in inputs {
+        let fasta = dir.path().join(name);
+        fs::write(&fasta, contents).expect("write fasta");
+        for threads in [1, 4] {
+            let report = build_index_with_report(
+                &index,
+                std::slice::from_ref(&fasta),
+                IndexBuildOptions {
+                    threads,
+                    ..IndexBuildOptions::default()
+                },
+            )
+            .unwrap_or_else(|err| panic!("build {name} with {threads} threads: {err}"));
+            assert_eq!(report.transcripts, 2, "{name}, {threads} threads");
+            let meta = Index::load(&index).expect("load metadata");
+            let names: Vec<_> = meta.transcripts.iter().map(|tx| tx.name.as_str()).collect();
+            assert_eq!(names, ["tx2", "tx1"], "{name}, {threads} threads");
+
+            let bytes = fs::read(&index).expect("read index");
+            if let Some(expected) = &expected {
+                assert_eq!(&bytes, expected, "{name}, {threads} threads");
+            } else {
+                expected = Some(bytes);
+            }
+        }
+    }
+}
+
+#[test]
+fn rejects_corrupt_later_gzip_member() {
+    assert_invalid_gzip_member(ErrorKind::InvalidInput, |gzip| {
+        let crc = gzip.len() - 8;
+        gzip[crc] ^= 1;
+    });
+}
+
+#[test]
+fn rejects_truncated_later_gzip_member() {
+    assert_invalid_gzip_member(ErrorKind::UnexpectedEof, |gzip| {
+        gzip.truncate(gzip.len() - 4)
+    });
+}
+
+fn fasta_records() -> (&'static [u8], &'static [u8]) {
+    let second_header = INDEX_FASTA.iter().rposition(|&b| b == b'>').unwrap();
+    INDEX_FASTA.split_at(second_header)
+}
+
+fn gzip_members(members: &[&[u8]]) -> Vec<u8> {
+    let mut gzip = Vec::new();
+    for &member in members {
+        GzEncoder::new(member, Compression::fast())
+            .read_to_end(&mut gzip)
+            .expect("compress member");
+    }
+    gzip
+}
+
+fn assert_invalid_gzip_member(kind: ErrorKind, damage: impl FnOnce(&mut Vec<u8>)) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fasta = dir.path().join("invalid.fa.gz");
+    let index = dir.path().join("transcripts.idx");
+    let (first, second) = fasta_records();
+    let mut gzip = gzip_members(&[first, second]);
+    damage(&mut gzip);
+    fs::write(&fasta, gzip).expect("write invalid gzip");
+    for threads in [1, 4] {
+        let err = build_index(
+            &index,
+            std::slice::from_ref(&fasta),
+            IndexBuildOptions {
+                threads,
+                ..IndexBuildOptions::default()
+            },
+        )
+        .expect_err("invalid later member must fail");
+        assert_matches!(err, Error::Io(error) if error.kind() == kind);
+        assert!(
+            !index.try_exists().expect("check output"),
+            "{threads} threads"
+        );
+    }
+}
+
+#[test]
 fn generated_index_uses_compact_mphf_cascade() {
     let dir = tempfile::tempdir().expect("tempdir");
     let fasta = dir.path().join("transcripts.fa");
     let index = dir.path().join("transcripts.idx");
-    fs::write(
-        &fasta,
-        b">tx1
-ACGTGCACTGATCGTACGATCGTACGTTAGCTAGCTAGGCTAGCATCGATCGATGCTAGCTAGCTGACT
->tx2
-TTGACCGTAGCTAGGATCCGATCGTACGATCGTAGCTAGCTAACGTTAGCTAGGCTACGATCGATCGT
-",
-    )
-    .expect("write fasta");
+    fs::write(&fasta, INDEX_FASTA).expect("write fasta");
 
     build_index(
         &index,

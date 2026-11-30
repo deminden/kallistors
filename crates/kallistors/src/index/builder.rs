@@ -3,11 +3,11 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::hash::BuildHasherDefault;
 use std::hash::Hasher;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use flate2::read::GzDecoder;
+use flate2::read::MultiGzDecoder;
 use rayon::prelude::*;
 
 use super::graph_build::build_kmer_unitig_graph_with_report;
@@ -266,32 +266,27 @@ fn load_transcripts(
     let mut rng = Mt19937::new(42);
 
     for path in fasta_paths {
-        let file = File::open(path).map_err(|_| Error::MissingFile(path.to_path_buf()))?;
+        let mut file = File::open(path).map_err(|_| Error::MissingFile(path.to_path_buf()))?;
         let is_gz = path
             .extension()
             .and_then(|ext| ext.to_str())
             .is_some_and(|ext| ext.eq_ignore_ascii_case("gz"));
-        if is_gz {
-            read_transcript_file(
-                BufReader::with_capacity(256 * 1024, GzDecoder::new(file)),
-                &mut out,
-                &mut names,
-                &mut rng,
-                make_unique,
-                aa,
-                threads > 1,
-            )?;
+        let mut decoder;
+        let reader: &mut dyn Read = if is_gz {
+            decoder = MultiGzDecoder::new(file);
+            &mut decoder
         } else {
-            read_transcript_file(
-                BufReader::with_capacity(256 * 1024, file),
-                &mut out,
-                &mut names,
-                &mut rng,
-                make_unique,
-                aa,
-                threads > 1,
-            )?;
-        }
+            &mut file
+        };
+        read_transcript_file(
+            BufReader::with_capacity(256 * 1024, reader),
+            &mut out,
+            &mut names,
+            &mut rng,
+            make_unique,
+            aa,
+            threads > 1,
+        )?;
     }
     if threads > 1 {
         let workers = IndexWorkers::new(threads)?;
