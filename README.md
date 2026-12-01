@@ -154,12 +154,18 @@ kallistors quant -i transcripts.idx -o paired_out -t 8 reads_1.fq.gz reads_2.fq.
 kallistors quant -i transcripts.idx -o single_out -t 8 \
     --single -l 200 -s 20 reads.fq.gz
 
+# Quantify multiple samples with one index load
+kallistors quant -i transcripts.idx -o results -t 8 --batch samples.tsv
+
 # Generate BUS output for 10x Genomics v3
 kallistors bus -i transcripts.idx -o bus_out -t 8 -x 10XV3 reads_1.fq.gz reads_2.fq.gz
 ```
 
 - Quantification writes `abundance.tsv`, `run_info.json` and `abundance.h5` by default.
   Use `--plaintext` to omit HDF5 output.
+- A batch manifest is a headerless TSV with a sample ID and two FASTQ paths per row
+  for paired-end input, or one path with `--single`. Results go to `results/<sample-id>/`.
+  See the [batch manifest format](docs/usage.md#quantify-a-batch-of-samples).
 - Add `-b 100 --seed 42` to generate 100 bootstrap samples.
 - Enable sequence-bias correction with `--bias --transcripts transcripts.fa.gz`.
 - Bulk mapping chooses its cache size automatically. Override it with, for example,
