@@ -65,12 +65,7 @@ fn bus_num_reads_counts_skipped_too_short_barcode_reads() {
         &[("short_seq", &transcript), ("seq_read", &transcript)],
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let output = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("--numReads")
@@ -109,12 +104,7 @@ fn bus_custom_open_ended_umi_patches_bus_header_length() {
     write_fastq(&r1, &[("bc_umi", &bc_umi)]);
     write_fastq(&r2, &[("seq", &transcript)]);
 
-    let status = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let status = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("0,0,16:0,16,0:1,0,0")
         .arg(&r1)
@@ -218,12 +208,7 @@ fn bus_unmapped_writes_ratio_for_skipped_too_short_barcode_reads() {
         &[("short_seq", &[b'N'; 80]), ("seq_read", &transcript)],
     );
 
-    let status = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let status = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("--unmapped")
@@ -266,12 +251,7 @@ fn bus_custom_rx_umi_reads_fastq_header_comment() {
         &[("seq_read", &transcript), ("seq_missing_rx", &transcript)],
     );
 
-    let status = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let status = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("0,0,4:RX:1,0,0")
         .arg("--pseudobam")
@@ -295,13 +275,7 @@ fn bus_custom_rx_umi_reads_fastq_header_comment() {
         Some(2)
     );
 
-    let bam = fs::File::open(out_dir.join("pseudoalignments.bam")).expect("open pseudobam");
-    let mut reader = noodles_bam::io::Reader::new(bam);
-    let _header = reader.read_header().expect("read pseudobam header");
-    let records = reader
-        .records()
-        .collect::<Result<Vec<_>, _>>()
-        .expect("read pseudobam records");
+    let (_header, records) = read_bam(&out_dir.join("pseudoalignments.bam"));
     assert_eq!(records.len(), 1);
     assert_eq!(
         records[0].name().map(|name| name.as_ref()),
@@ -382,12 +356,7 @@ fn bus_no_umi_technology_writes_saved_index() {
     matqseq_read.extend_from_slice(&transcript);
     write_fastq(&read, &[("matqseq", &matqseq_read)]);
 
-    let status = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let status = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("MATQSEQ")
         .arg(&read)

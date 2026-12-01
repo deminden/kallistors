@@ -1,41 +1,67 @@
 use anyhow::{Result, anyhow};
 use std::fs::File;
 use std::io::{BufWriter, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-#[allow(clippy::too_many_arguments)]
-pub fn run(
-    index: &Path,
-    reads: &Path,
-    reads2: Option<&Path>,
-    out: &Path,
+#[derive(Debug, clap::Args)]
+#[group(skip)]
+pub struct Args {
+    #[arg(long)]
+    index: PathBuf,
+    #[arg(long)]
+    reads: PathBuf,
+    #[arg(long)]
+    reads2: Option<PathBuf>,
+    #[arg(long)]
+    out: PathBuf,
+    #[arg(long, default_value_t = 1)]
     threads: usize,
-    match_cache_size: kallistors::pseudoalign::MatchCacheSize,
+    /// Aggregate match-cache budget across workers; auto scales with threads.
+    #[arg(long, default_value = "auto", value_name = "SIZE")]
+    pub(crate) match_cache_size: kallistors::pseudoalign::MatchCacheSize,
+    #[arg(long)]
     timings: bool,
-    debug_out: Option<&Path>,
+    #[arg(long)]
+    debug_out: Option<PathBuf>,
+    #[arg(long, default_value_t = 100)]
     debug_max: usize,
-    strand: kallistors::pseudoalign::Strand,
+    #[arg(long, value_enum, default_value_t = super::Strand::Unstranded)]
+    strand: super::Strand,
+    #[arg(long)]
     fragment_length: Option<f64>,
+    /// Qualifying paired fragments used to estimate length; 0 uses all.
+    #[arg(long, default_value_t = 10_000)]
     fragment_length_samples: usize,
-    single_overhang: bool,
-    min_range: usize,
-    do_union: bool,
-    no_jump: bool,
-    dfk_onlist: bool,
-    fr_stranded: bool,
-    rf_stranded: bool,
+    #[command(flatten)]
+    alignment: super::ReadAlignmentArgs,
+    #[arg(long)]
     bias: bool,
-    bias_out: Option<&Path>,
-    kallisto_enum: bool,
-    kallisto_strict: bool,
-    kallisto_local_fallback: bool,
-    kallisto_fallback: bool,
-    discard_special_only: bool,
-    skip_overcrowded_minimizer: bool,
-    kallisto_direct_kmer: bool,
-    kallisto_bifrost_find: bool,
-    kallisto_sparse_hits: bool,
-) -> Result<()> {
+    #[arg(long)]
+    bias_out: Option<PathBuf>,
+    #[command(flatten)]
+    mapping: super::MappingArgs,
+}
+
+pub fn run(args: Args) -> Result<()> {
+    let Args {
+        index,
+        reads,
+        reads2,
+        out,
+        threads,
+        match_cache_size,
+        timings,
+        debug_out,
+        debug_max,
+        strand,
+        fragment_length,
+        fragment_length_samples,
+        alignment,
+        bias,
+        bias_out,
+        mapping,
+    } = args;
+    let strand = strand.into();
     let timings_enabled = timings || std::env::var_os("KALLISTORS_TIMINGS").is_some();
     kallistors::timing::set_enabled(timings_enabled);
     kallistors::timing::reset();
@@ -55,57 +81,25 @@ pub fn run(
         cache_allocation.total_bytes(),
         cache_allocation.workers()
     );
-    let mut reader = kallistors::io::open_fastq_reader(reads)?;
+    let mut reader = kallistors::io::open_fastq_reader(&reads)?;
     let mut reader2 = if let Some(path) = reads2 {
-        Some(kallistors::io::open_fastq_reader(path)?)
-    } else {
-        None
-    };
-    if fr_stranded && rf_stranded {
-        return Err(anyhow!(
-            "--fr-stranded and --rf-stranded are mutually exclusive"
-        ));
-    }
-    let strand_specific = if fr_stranded {
-        Some(kallistors::pseudoalign::StrandSpecific::FR)
-    } else if rf_stranded {
-        Some(kallistors::pseudoalign::StrandSpecific::RF)
+        Some(kallistors::io::open_fastq_reader(&path)?)
     } else {
         None
     };
     let options = kallistors::pseudoalign::PseudoalignOptions {
-        min_range,
-        do_union,
-        dfk_onlist,
-        strand_specific,
-        no_jump,
-        kallisto_enum,
-        kallisto_strict,
-        kallisto_local_fallback,
-        kallisto_fallback,
-        discard_special_only,
-        skip_overcrowded_minimizer,
-        kallisto_direct_kmer,
-        kallisto_bifrost_find,
-        kallisto_sparse_hits,
         bias,
-        max_bias: 1_000_000,
         fragment_length_samples,
         match_cache_size,
         investigation: super::investigation_options_from_env(),
+        ..alignment.options(&mapping)?
     };
-    let filter =
-        fragment_length
-            .filter(|v| *v > 0.0)
-            .map(|v| kallistors::pseudoalign::FragmentFilter {
-                fragment_length: v as u32,
-                single_overhang,
-            });
+    let filter = alignment.fragment_filter(fragment_length);
     let load_positional_info = filter
         .map(|v| !v.single_overhang && v.fragment_length > 0)
         .unwrap_or(false);
     let mut index = super::build_mapping_index(
-        index,
+        &index,
         load_positional_info,
         threads,
         options,
@@ -169,7 +163,7 @@ pub fn run(
         )
     };
 
-    let out_file = File::create(out)?;
+    let out_file = File::create(&out)?;
     let mut writer = BufWriter::new(out_file);
     writeln!(writer, "#ec_id\tcount\ttranscripts")?;
     for (i, ec) in res.ec_list.iter().enumerate() {
@@ -204,10 +198,11 @@ pub fn run(
     if let Some(path) = debug_out
         && let Some(report) = report
     {
-        write_debug_report(path, &res, &report)?;
+        write_debug_report(&path, &res, &report)?;
     }
     if bias {
         let path = bias_out
+            .as_deref()
             .map(|p| p.to_path_buf())
             .unwrap_or_else(|| out.with_extension("bias.txt"));
         if let Some(bias_counts) = res.bias.as_ref() {

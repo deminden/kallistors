@@ -3,7 +3,12 @@ use kallistors::io::ReadSource;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+fn create_trace_file(path: Option<PathBuf>) -> std::io::Result<Option<BufWriter<File>>> {
+    path.map(|path| File::create(path).map(BufWriter::new))
+        .transpose()
+}
 
 fn normalize_header(input: &str) -> String {
     input
@@ -151,94 +156,87 @@ fn load_minimizer_positions(path: &Path) -> Result<HashMap<String, Vec<usize>>> 
     Ok(map)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn run(
-    index: &Path,
-    reads: &Path,
-    read_list: &Path,
-    out: Option<&Path>,
-    hits_out: Option<&Path>,
-    hits_intersection_out: Option<&Path>,
-    gene_map: Option<&Path>,
-    minimizer_positions: Option<&Path>,
-    minimizer_out: Option<&Path>,
-    positions_visited_out: Option<&Path>,
-    dropped_hits_out: Option<&Path>,
-    minimizer_candidates_out: Option<&Path>,
-    jump_decisions_out: Option<&Path>,
-    local_kmer_out: Option<&Path>,
-    kallisto_enum: bool,
-    kallisto_strict: bool,
-    kallisto_local_fallback: bool,
-    kallisto_fallback: bool,
-    discard_special_only: bool,
-    skip_overcrowded_minimizer: bool,
-    kallisto_direct_kmer: bool,
-    kallisto_bifrost_find: bool,
-    kallisto_sparse_hits: bool,
-    strand: kallistors::pseudoalign::Strand,
+#[derive(Debug, clap::Args)]
+#[group(skip)]
+pub struct Args {
+    #[arg(long)]
+    index: PathBuf,
+    #[arg(long)]
+    reads: PathBuf,
+    #[arg(long)]
+    read_list: PathBuf,
+    #[arg(long)]
+    out: Option<PathBuf>,
+    #[arg(long)]
+    hits_out: Option<PathBuf>,
+    #[arg(long)]
+    hits_intersection_out: Option<PathBuf>,
+    #[arg(long)]
+    gene_map: Option<PathBuf>,
+    #[arg(long)]
+    minimizer_positions: Option<PathBuf>,
+    #[arg(long)]
+    minimizer_out: Option<PathBuf>,
+    #[arg(long)]
+    positions_visited_out: Option<PathBuf>,
+    #[arg(long)]
+    dropped_hits_out: Option<PathBuf>,
+    #[arg(long)]
+    minimizer_candidates_out: Option<PathBuf>,
+    #[arg(long)]
+    jump_decisions_out: Option<PathBuf>,
+    #[arg(long)]
+    local_kmer_out: Option<PathBuf>,
+    #[command(flatten)]
+    mapping: super::MappingArgs,
+    #[arg(long, value_enum, default_value_t = super::Strand::Unstranded)]
+    strand: super::Strand,
+    #[arg(long)]
     fragment_length: Option<f64>,
-    single_overhang: bool,
-    min_range: usize,
-    do_union: bool,
-    no_jump: bool,
-    dfk_onlist: bool,
-    fr_stranded: bool,
-    rf_stranded: bool,
-) -> Result<()> {
-    if fr_stranded && rf_stranded {
-        return Err(anyhow!(
-            "--fr-stranded and --rf-stranded are mutually exclusive"
-        ));
-    }
-    let strand_specific = if fr_stranded {
-        Some(kallistors::pseudoalign::StrandSpecific::FR)
-    } else if rf_stranded {
-        Some(kallistors::pseudoalign::StrandSpecific::RF)
-    } else {
-        None
-    };
+    #[command(flatten)]
+    alignment: super::ReadAlignmentArgs,
+}
+
+pub fn run(args: Args) -> Result<()> {
+    let Args {
+        index,
+        reads,
+        read_list,
+        out,
+        hits_out,
+        hits_intersection_out,
+        gene_map,
+        minimizer_positions,
+        minimizer_out,
+        positions_visited_out,
+        dropped_hits_out,
+        minimizer_candidates_out,
+        jump_decisions_out,
+        local_kmer_out,
+        mapping,
+        strand,
+        fragment_length,
+        alignment,
+    } = args;
+    let strand = strand.into();
     let options = kallistors::pseudoalign::PseudoalignOptions {
-        min_range,
-        do_union,
-        dfk_onlist,
-        strand_specific,
-        no_jump,
-        kallisto_enum,
-        kallisto_strict,
-        kallisto_local_fallback,
-        kallisto_fallback,
-        discard_special_only,
-        skip_overcrowded_minimizer,
-        kallisto_direct_kmer,
-        kallisto_bifrost_find,
-        kallisto_sparse_hits,
-        bias: false,
         max_bias: 0,
-        fragment_length_samples: 10_000,
-        match_cache_size: Default::default(),
         investigation: super::investigation_options_from_env(),
+        ..alignment.options(&mapping)?
     };
+    let filter = alignment.fragment_filter(fragment_length);
 
-    let filter =
-        fragment_length
-            .filter(|v| *v > 0.0)
-            .map(|v| kallistors::pseudoalign::FragmentFilter {
-                fragment_length: v as u32,
-                single_overhang,
-            });
-
-    let mut reader = kallistors::io::open_fastq_reader(reads)?;
+    let mut reader = kallistors::io::open_fastq_reader(&reads)?;
     let load_positional_info = filter
         .map(|v| !v.single_overhang && v.fragment_length > 0)
         .unwrap_or(false);
-    let index = super::build_mapping_index(index, load_positional_info, 1, options, true)?;
+    let index = super::build_mapping_index(&index, load_positional_info, 1, options, true)?;
     let gene_map = match gene_map {
-        Some(path) => Some(load_gene_map(path)?),
+        Some(path) => Some(load_gene_map(&path)?),
         None => None,
     };
     let minimizer_positions = match minimizer_positions {
-        Some(path) => Some(load_minimizer_positions(path)?),
+        Some(path) => Some(load_minimizer_positions(&path)?),
         None => None,
     };
     if minimizer_positions.is_some() && minimizer_out.is_none() {
@@ -258,43 +256,18 @@ pub fn run(
         return Err(anyhow!("read list is empty"));
     }
 
-    let writer: Box<dyn Write> = match out {
+    let mut writer: Box<dyn Write> = match out {
         Some(path) => Box::new(BufWriter::new(File::create(path)?)),
         None => Box::new(BufWriter::new(std::io::stdout())),
     };
-    let mut writer = writer;
-    let mut hits_writer: Option<Box<dyn Write>> = match hits_out {
-        Some(path) => Some(Box::new(BufWriter::new(File::create(path)?))),
-        None => None,
-    };
-    let mut intersection_writer: Option<Box<dyn Write>> = match hits_intersection_out {
-        Some(path) => Some(Box::new(BufWriter::new(File::create(path)?))),
-        None => None,
-    };
-    let mut minimizer_writer: Option<Box<dyn Write>> = match minimizer_out {
-        Some(path) => Some(Box::new(BufWriter::new(File::create(path)?))),
-        None => None,
-    };
-    let mut positions_visited_writer: Option<Box<dyn Write>> = match positions_visited_out {
-        Some(path) => Some(Box::new(BufWriter::new(File::create(path)?))),
-        None => None,
-    };
-    let mut dropped_hits_writer: Option<Box<dyn Write>> = match dropped_hits_out {
-        Some(path) => Some(Box::new(BufWriter::new(File::create(path)?))),
-        None => None,
-    };
-    let mut minimizer_candidates_writer: Option<Box<dyn Write>> = match minimizer_candidates_out {
-        Some(path) => Some(Box::new(BufWriter::new(File::create(path)?))),
-        None => None,
-    };
-    let mut jump_decisions_writer: Option<Box<dyn Write>> = match jump_decisions_out {
-        Some(path) => Some(Box::new(BufWriter::new(File::create(path)?))),
-        None => None,
-    };
-    let mut local_kmer_writer: Option<Box<dyn Write>> = match local_kmer_out {
-        Some(path) => Some(Box::new(BufWriter::new(File::create(path)?))),
-        None => None,
-    };
+    let mut hits_writer = create_trace_file(hits_out)?;
+    let mut intersection_writer = create_trace_file(hits_intersection_out)?;
+    let mut minimizer_writer = create_trace_file(minimizer_out)?;
+    let mut positions_visited_writer = create_trace_file(positions_visited_out)?;
+    let mut dropped_hits_writer = create_trace_file(dropped_hits_out)?;
+    let mut minimizer_candidates_writer = create_trace_file(minimizer_candidates_out)?;
+    let mut jump_decisions_writer = create_trace_file(jump_decisions_out)?;
+    let mut local_kmer_writer = create_trace_file(local_kmer_out)?;
     if gene_map.is_some() {
         writeln!(
             writer,
@@ -378,10 +351,10 @@ pub fn run(
             let hits = kallistors::pseudoalign::local_kmer_hits(
                 &index,
                 &record.seq,
-                kallisto_enum,
-                kallisto_strict,
-                skip_overcrowded_minimizer,
-                kallisto_bifrost_find,
+                options.kallisto_enum,
+                options.kallisto_strict,
+                options.skip_overcrowded_minimizer,
+                options.kallisto_bifrost_find,
                 256,
             );
             for (pos, kmer, hit, ec_size) in hits {
@@ -658,9 +631,9 @@ pub fn run(
                 &record.seq,
                 strand,
                 pos_list,
-                kallisto_bifrost_find,
-                kallisto_strict,
-                skip_overcrowded_minimizer,
+                options.kallisto_bifrost_find,
+                options.kallisto_strict,
+                options.skip_overcrowded_minimizer,
             );
             for row in rows {
                 writeln!(

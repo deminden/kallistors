@@ -22,12 +22,7 @@ fn bus_cli_writes_tenx_v3_bus_outputs() {
         &[("seq_read", &transcript), ("seq_read2", &transcript)],
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let output = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("-N")
@@ -94,12 +89,7 @@ fn bus_without_technology_infers_paired_interleaved_reads() {
         &[("left", &transcript[..40]), ("right", &transcript[20..60])],
     );
 
-    let status = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let status = bus_command(&index, &out_dir)
         .arg("--interleaved")
         .arg(&reads)
         .status()
@@ -140,12 +130,7 @@ fn bus_tenx_v3_matches_upstream_kallisto_on_tiny_case() {
     assert!(status.success(), "kallisto index failed");
 
     let status = command_status_with_timeout(
-        Command::new(env!("CARGO_BIN_EXE_kallistors"))
-            .arg("bus")
-            .arg("-i")
-            .arg(&upstream_index)
-            .arg("-o")
-            .arg(&kallistors_out)
+        bus_command(&upstream_index, &kallistors_out)
             .arg("-x")
             .arg("10XV3")
             .arg(&r1)
@@ -198,12 +183,7 @@ fn bus_custom_technology_suffix_paired_consumes_extra_mate() {
     write_fastq(&r2, &[("left", &transcript)]);
     write_fastq(&r3, &[("right", &transcript)]);
 
-    let status = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let status = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("0,0,16:0,16,28:1,0,0%FORWARD%PAIRED")
         .arg(&r1)
@@ -229,12 +209,7 @@ fn bus_custom_all_sentinel_technology_does_not_panic() {
 
     write_fastq(&read, &[("read", &transcript)]);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let output = bus_command(&index, &out_dir)
         .arg("-x=-1,-1,-1:-1,-1,-1:-1,-1,-1")
         .arg(&read)
         .output()
@@ -270,12 +245,7 @@ fn bus_interleaved_reads_one_fastq_as_technology_groups() {
         ],
     );
 
-    let status = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let status = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("--inleaved")
@@ -307,12 +277,7 @@ fn bus_stranded_rejects_unpaired_multi_sequence_technology() {
     write_fastq(&r1, &[("cell", b"ACGTACGT")]);
     write_fastq(&r2, &[("seq", &transcript)]);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let output = bus_command(&index, &out_dir)
         .arg("-x=-1,-1,-1:0,0,4:1,0,31,1,31,62")
         .arg("--fr-stranded")
         .arg(&r1)

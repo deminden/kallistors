@@ -2,16 +2,27 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 
+#[derive(Debug, clap::Args)]
+#[group(skip)]
 pub struct Args {
-    pub output: PathBuf,
-    pub k: usize,
-    pub minimizer_len: Option<usize>,
-    pub threads: usize,
-    pub timings: bool,
-    pub make_unique: bool,
-    pub aa: bool,
-    pub ec_max_size: i32,
-    pub fasta: Vec<PathBuf>,
+    #[arg(short = 'i', long = "index")]
+    output: PathBuf,
+    #[arg(short = 'k', long = "kmer-size", default_value_t = 31)]
+    k: usize,
+    #[arg(short = 'm', long = "min-size")]
+    minimizer_len: Option<usize>,
+    #[arg(short = 't', long = "threads", default_value_t = 1)]
+    threads: usize,
+    #[arg(long)]
+    timings: bool,
+    #[arg(long)]
+    make_unique: bool,
+    #[arg(long)]
+    aa: bool,
+    #[arg(short = 'e', long = "ec-max-size", default_value_t = -1)]
+    ec_max_size: i32,
+    #[arg(required = true)]
+    fasta: Vec<PathBuf>,
 }
 
 pub fn run(args: Args) -> Result<()> {
@@ -24,16 +35,12 @@ pub fn run(args: Args) -> Result<()> {
         aa: args.aa,
     };
     let timings_enabled = args.timings || std::env::var_os("KALLISTORS_TIMINGS").is_some();
+    let report = kallistors::index::build_index_with_report(&args.output, &args.fasta, options)
+        .with_context(|| format!("failed to build index {}", args.output.display()))?;
     if timings_enabled {
-        let report =
-            kallistors::index::build_index_with_report(args.output.as_path(), &args.fasta, options)
-                .with_context(|| format!("failed to build index {}", args.output.display()))?;
         print_timings(&report);
-        Ok(())
-    } else {
-        kallistors::index::build_index(args.output.as_path(), &args.fasta, options)
-            .with_context(|| format!("failed to build index {}", args.output.display()))
     }
+    Ok(())
 }
 
 fn print_timings(report: &kallistors::index::IndexBuildReport) {

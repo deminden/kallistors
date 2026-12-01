@@ -54,12 +54,7 @@ fn bus_reads_single_fastq_from_stdin_sentinel() {
     fastq.extend(std::iter::repeat_n(b'I', 8 + transcript.len()));
     fastq.extend_from_slice(b"\n");
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let mut child = bus_command(&index, &out_dir)
         .arg("-x=0,0,4:0,4,8:0,8,0")
         .arg("-")
         .stdin(Stdio::piped())
@@ -99,12 +94,7 @@ fn bus_rejects_zero_threads() {
     write_fastq(&r1, &[("cell", b"ACGTACGTACGTACGTTTTTTTTTTTTT")]);
     write_fastq(&r2, &[("seq", &transcript)]);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let output = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("-t")
@@ -127,12 +117,7 @@ fn bus_rejects_missing_index_file_clearly() {
 
     write_fastq(&read, &[("read", b"ACGTACGTACGTACGTACGTACGTACGTACGT")]);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let output = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("MATQSEQ")
         .arg(&read)
@@ -160,12 +145,7 @@ fn bus_rejects_output_path_that_is_file() {
     write_fastq(&r2, &[("seq", &transcript)]);
     fs::write(&out_path, b"occupied").expect("write output file placeholder");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_path)
+    let output = bus_command(&index, &out_path)
         .arg("-x")
         .arg("10XV3")
         .arg(&r1)
@@ -189,12 +169,7 @@ fn bus_rejects_missing_fastq_file_clearly() {
     let r2 = dir.path().join("missing_r2.fastq");
     let out_dir = dir.path().join("missing_fastq_out");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let output = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg(&r1)
@@ -234,12 +209,7 @@ fn bus_num_writes_read_numbers_in_flags() {
         &[("seq_read", &transcript), ("seq_read2", &transcript)],
     );
 
-    let status = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let status = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("--num")
@@ -303,12 +273,7 @@ fn bus_rejects_incomplete_interleaved_record_group() {
         &[("cell_read", b"ACGTACGTACGTACGTTTTTTTTTTTTT")],
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let output = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("--inleaved")
@@ -342,12 +307,7 @@ fn bus_num_reads_zero_means_unlimited() {
         &[("seq_read_1", &transcript), ("seq_read_2", &transcript)],
     );
 
-    let status = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let status = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("--numReads")
@@ -380,12 +340,7 @@ fn bus_num_reads_larger_than_input_returns_error_after_writing_outputs() {
     write_fastq(&r1, &[("cell_read", b"ACGTACGTACGTACGTTTTTTTTTTTTT")]);
     write_fastq(&r2, &[("seq_read", &transcript)]);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let output = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("--numReads")

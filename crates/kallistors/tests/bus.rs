@@ -41,50 +41,71 @@ fn assert_bus_error(output: &std::process::Output, case: &str, error: &str) {
     );
 }
 
-fn write_fastq(path: &std::path::Path, records: &[(&str, &[u8])]) {
-    let mut out = Vec::new();
-    for (name, seq) in records {
-        out.extend_from_slice(b"@");
-        out.extend_from_slice(name.as_bytes());
-        out.extend_from_slice(b"\n");
-        out.extend_from_slice(seq);
-        out.extend_from_slice(b"\n+\n");
+fn append_fastq_record(out: &mut Vec<u8>, name: &str, seq: &[u8], quality: Option<&[u8]>) {
+    out.extend_from_slice(b"@");
+    out.extend_from_slice(name.as_bytes());
+    out.extend_from_slice(b"\n");
+    out.extend_from_slice(seq);
+    out.extend_from_slice(b"\n+\n");
+    if let Some(quality) = quality {
+        assert_eq!(seq.len(), quality.len());
+        out.extend_from_slice(quality);
+    } else {
         out.extend(std::iter::repeat_n(b'I', seq.len()));
-        out.extend_from_slice(b"\n");
     }
-    fs::write(path, out).expect("write FASTQ");
+    out.extend_from_slice(b"\n");
+}
+
+fn fastq_bytes(records: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for &(name, seq) in records {
+        append_fastq_record(&mut out, name, seq, None);
+    }
+    out
+}
+
+fn write_fastq(path: &std::path::Path, records: &[(&str, &[u8])]) {
+    fs::write(path, fastq_bytes(records)).expect("write FASTQ");
 }
 
 fn write_fastq_gz(path: &std::path::Path, records: &[(&str, &[u8])]) {
     let file = fs::File::create(path).expect("create gz FASTQ");
     let mut encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
-    for (name, seq) in records {
-        encoder.write_all(b"@").expect("write gz FASTQ");
-        encoder.write_all(name.as_bytes()).expect("write gz FASTQ");
-        encoder.write_all(b"\n").expect("write gz FASTQ");
-        encoder.write_all(seq).expect("write gz FASTQ");
-        encoder.write_all(b"\n+\n").expect("write gz FASTQ");
-        for _ in 0..seq.len() {
-            encoder.write_all(b"I").expect("write gz FASTQ");
-        }
-        encoder.write_all(b"\n").expect("write gz FASTQ");
-    }
+    encoder
+        .write_all(&fastq_bytes(records))
+        .expect("write gz FASTQ");
     encoder.finish().expect("finish gz FASTQ");
 }
 
 fn write_fastq_with_qualities(path: &std::path::Path, records: &[(&str, &[u8], &[u8])]) {
     let mut out = Vec::new();
-    for (name, seq, qual) in records {
-        assert_eq!(seq.len(), qual.len());
-        out.extend_from_slice(b"@");
-        out.extend_from_slice(name.as_bytes());
-        out.extend_from_slice(b"\n");
-        out.extend_from_slice(seq);
-        out.extend_from_slice(b"\n+\n");
-        out.extend_from_slice(qual);
-        out.extend_from_slice(b"\n");
+    for &(name, seq, quality) in records {
+        append_fastq_record(&mut out, name, seq, Some(quality));
     }
     fs::write(path, out).expect("write FASTQ");
+}
+
+fn read_bam(path: &std::path::Path) -> (noodles_sam::Header, Vec<noodles_bam::Record>) {
+    let mut reader = noodles_bam::io::Reader::new(fs::File::open(path).expect("open BAM"));
+    let header = reader.read_header().expect("read BAM header");
+    let records = reader
+        .records()
+        .collect::<Result<_, _>>()
+        .expect("read BAM records");
+    (header, records)
+}
+
+fn write_bam_records(path: &std::path::Path, records: impl IntoIterator<Item = RecordBuf>) {
+    let mut writer = noodles_bam::io::Writer::new(Vec::new());
+    let header = noodles_sam::Header::default();
+    writer.write_header(&header).expect("write BAM header");
+    for record in records {
+        writer
+            .write_alignment_record(&header, &record)
+            .expect("write BAM record");
+    }
+    writer.try_finish().expect("finish BAM");
+    fs::write(path, writer.get_ref().get_ref()).expect("write BAM");
 }
 
 fn write_bam(path: &std::path::Path, records: &[(&[u8], &[u8], &[u8])]) {
@@ -102,9 +123,6 @@ fn write_bam_with_raw_and_corrected_barcode(
     corrected_barcode: &[u8],
     umi: &[u8],
 ) {
-    let mut writer = noodles_bam::io::Writer::new(Vec::new());
-    let header = noodles_sam::Header::default();
-    writer.write_header(&header).expect("write BAM header");
     let raw_barcode = std::str::from_utf8(raw_barcode).expect("ASCII barcode");
     let corrected_barcode = std::str::from_utf8(corrected_barcode).expect("ASCII barcode");
     let umi = std::str::from_utf8(umi).expect("ASCII UMI");
@@ -120,11 +138,7 @@ fn write_bam_with_raw_and_corrected_barcode(
             .collect(),
         )
         .build();
-    writer
-        .write_alignment_record(&header, &record)
-        .expect("write BAM record");
-    writer.try_finish().expect("finish BAM");
-    fs::write(path, writer.get_ref().get_ref()).expect("write BAM");
+    write_bam_records(path, [record]);
 }
 
 fn write_bam_with_corrected_barcode_and_umi(
@@ -134,9 +148,6 @@ fn write_bam_with_corrected_barcode_and_umi(
     umi: &[u8],
     umi_tag: Tag,
 ) {
-    let mut writer = noodles_bam::io::Writer::new(Vec::new());
-    let header = noodles_sam::Header::default();
-    writer.write_header(&header).expect("write BAM header");
     let barcode = std::str::from_utf8(barcode).expect("ASCII barcode");
     let umi = std::str::from_utf8(umi).expect("ASCII UMI");
     let record = RecordBuf::builder()
@@ -150,21 +161,14 @@ fn write_bam_with_corrected_barcode_and_umi(
             .collect(),
         )
         .build();
-    writer
-        .write_alignment_record(&header, &record)
-        .expect("write BAM record");
-    writer.try_finish().expect("finish BAM");
-    fs::write(path, writer.get_ref().get_ref()).expect("write BAM");
+    write_bam_records(path, [record]);
 }
 
 fn write_bam_with_flags(path: &std::path::Path, records: &[BamRecordFixture<'_>]) {
-    let mut writer = noodles_bam::io::Writer::new(Vec::new());
-    let header = noodles_sam::Header::default();
-    writer.write_header(&header).expect("write BAM header");
-    for (seq, barcode, umi, flags) in records {
+    let records = records.iter().map(|(seq, barcode, umi, flags)| {
         let barcode = std::str::from_utf8(barcode).expect("ASCII barcode");
         let umi = std::str::from_utf8(umi).expect("ASCII UMI");
-        let record = RecordBuf::builder()
+        RecordBuf::builder()
             .set_flags(*flags)
             .set_sequence(Sequence::from(*seq))
             .set_data(
@@ -175,13 +179,9 @@ fn write_bam_with_flags(path: &std::path::Path, records: &[BamRecordFixture<'_>]
                 .into_iter()
                 .collect(),
             )
-            .build();
-        writer
-            .write_alignment_record(&header, &record)
-            .expect("write BAM record");
-    }
-    writer.try_finish().expect("finish BAM");
-    fs::write(path, writer.get_ref().get_ref()).expect("write BAM");
+            .build()
+    });
+    write_bam_records(path, records);
 }
 
 fn write_bam_with_quality(
@@ -191,9 +191,6 @@ fn write_bam_with_quality(
     umi: &[u8],
     quality: &[u8],
 ) {
-    let mut writer = noodles_bam::io::Writer::new(Vec::new());
-    let header = noodles_sam::Header::default();
-    writer.write_header(&header).expect("write BAM header");
     let barcode = std::str::from_utf8(barcode).expect("ASCII barcode");
     let umi = std::str::from_utf8(umi).expect("ASCII UMI");
     let record = RecordBuf::builder()
@@ -208,18 +205,11 @@ fn write_bam_with_quality(
             .collect(),
         )
         .build();
-    writer
-        .write_alignment_record(&header, &record)
-        .expect("write BAM record");
-    writer.try_finish().expect("finish BAM");
-    fs::write(path, writer.get_ref().get_ref()).expect("write BAM");
+    write_bam_records(path, [record]);
 }
 
 fn write_bam_with_optional_tags(path: &std::path::Path, records: &[OptionalBamTagsFixture<'_>]) {
-    let mut writer = noodles_bam::io::Writer::new(Vec::new());
-    let header = noodles_sam::Header::default();
-    writer.write_header(&header).expect("write BAM header");
-    for (seq, barcode, umi) in records {
+    let records = records.iter().map(|(seq, barcode, umi)| {
         let mut data = Vec::new();
         if let Some(barcode) = barcode {
             let barcode = std::str::from_utf8(barcode).expect("ASCII barcode");
@@ -229,16 +219,12 @@ fn write_bam_with_optional_tags(path: &std::path::Path, records: &[OptionalBamTa
             let umi = std::str::from_utf8(umi).expect("ASCII UMI");
             data.push((Tag::UMI_SEQUENCE, Value::from(umi)));
         }
-        let record = RecordBuf::builder()
+        RecordBuf::builder()
             .set_sequence(Sequence::from(*seq))
             .set_data(data.into_iter().collect())
-            .build();
-        writer
-            .write_alignment_record(&header, &record)
-            .expect("write BAM record");
-    }
-    writer.try_finish().expect("finish BAM");
-    fs::write(path, writer.get_ref().get_ref()).expect("write BAM");
+            .build()
+    });
+    write_bam_records(path, records);
 }
 
 fn reverse_complement(seq: &[u8]) -> Vec<u8> {

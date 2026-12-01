@@ -3,44 +3,65 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+#[derive(Debug, clap::Args)]
+#[group(skip)]
 pub struct QuantArgs {
-    pub index: PathBuf,
-    pub out_dir: PathBuf,
-    pub reads: Vec<PathBuf>,
-    pub timings: bool,
-    pub single: bool,
-    pub fragment_length: Option<f64>,
-    pub fragment_length_samples: usize,
-    pub fragment_length_sd: Option<f64>,
-    pub single_overhang: bool,
-    pub fr_stranded: bool,
-    pub rf_stranded: bool,
-    pub bias: bool,
-    pub transcripts: Option<PathBuf>,
-    pub bootstrap_samples: usize,
-    pub seed: u64,
-    pub plaintext: bool,
-    pub kallisto_enum: bool,
-    pub kallisto_strict: bool,
-    pub kallisto_local_fallback: bool,
-    pub kallisto_fallback: bool,
-    pub discard_special_only: bool,
-    pub skip_overcrowded_minimizer: bool,
-    pub kallisto_direct_kmer: bool,
-    pub kallisto_bifrost_find: bool,
-    pub kallisto_sparse_hits: bool,
-    pub threads: usize,
-    pub match_cache_size: kallistors::pseudoalign::MatchCacheSize,
-    pub pseudobam: bool,
-    pub genomebam: bool,
+    #[arg(short = 'i', long)]
+    index: PathBuf,
+    #[arg(short = 'o', long = "output-dir", alias = "out")]
+    out_dir: PathBuf,
+    #[arg(short = 't', long, default_value_t = 1)]
+    threads: usize,
+    /// Aggregate match-cache budget across workers; auto scales with threads.
+    #[arg(long, default_value = "auto", value_name = "SIZE")]
+    pub(crate) match_cache_size: kallistors::pseudoalign::MatchCacheSize,
+    #[arg(long)]
+    timings: bool,
+    #[arg(long)]
+    single: bool,
+    #[arg(short = 'l', long = "fragment-length")]
+    fragment_length: Option<f64>,
+    /// Qualifying paired fragments used to estimate length; 0 uses all.
+    #[arg(long, default_value_t = 10_000)]
+    fragment_length_samples: usize,
+    #[arg(short = 's', long = "fragment-length-sd")]
+    fragment_length_sd: Option<f64>,
+    #[arg(long)]
+    single_overhang: bool,
+    #[arg(long)]
+    fr_stranded: bool,
+    #[arg(long)]
+    rf_stranded: bool,
+    #[arg(long)]
+    bias: bool,
+    #[arg(long)]
+    transcripts: Option<PathBuf>,
+    #[arg(short = 'b', long = "bootstrap-samples", default_value_t = 0)]
+    bootstrap_samples: usize,
+    #[arg(long, default_value_t = 42)]
+    seed: u64,
+    #[arg(long)]
+    plaintext: bool,
+    #[command(flatten)]
+    mapping: super::MappingArgs,
+    #[arg(
+        long,
+        hide = true,
+        help = "Unsupported by quant; use bus for BAM output"
+    )]
+    pseudobam: bool,
+    #[arg(
+        long,
+        hide = true,
+        help = "Unsupported by quant; use bus for BAM output"
+    )]
+    genomebam: bool,
+    #[arg(required = true, num_args = 1..=2)]
+    reads: Vec<PathBuf>,
 }
 
 pub fn run(args: QuantArgs) -> Result<()> {
-    if args.fr_stranded && args.rf_stranded {
-        return Err(anyhow!(
-            "--fr-stranded and --rf-stranded are mutually exclusive"
-        ));
-    }
+    let strand_specific = super::strand_specific(args.fr_stranded, args.rf_stranded)?;
     if args.bias && args.transcripts.is_none() {
         return Err(anyhow!("--bias requires --transcripts"));
     }
@@ -66,14 +87,6 @@ pub fn run(args: QuantArgs) -> Result<()> {
     };
 
     let start_time = format_start_time();
-    let strand_specific = if args.fr_stranded {
-        Some(kallistors::pseudoalign::StrandSpecific::FR)
-    } else if args.rf_stranded {
-        Some(kallistors::pseudoalign::StrandSpecific::RF)
-    } else {
-        None
-    };
-
     let (single, reads1, reads2) = resolve_reads(&args)?;
     let fragment_length = if single {
         args.fragment_length
@@ -106,25 +119,12 @@ pub fn run(args: QuantArgs) -> Result<()> {
         .map(|v| !v.single_overhang && v.fragment_length > 0)
         .unwrap_or(false);
     let options = kallistors::pseudoalign::PseudoalignOptions {
-        min_range: 1,
-        do_union: false,
-        dfk_onlist: false,
         strand_specific,
-        no_jump: false,
-        kallisto_enum: args.kallisto_enum,
-        kallisto_strict: args.kallisto_strict,
-        kallisto_local_fallback: args.kallisto_local_fallback,
-        kallisto_fallback: args.kallisto_fallback,
-        discard_special_only: args.discard_special_only,
-        skip_overcrowded_minimizer: args.skip_overcrowded_minimizer,
-        kallisto_direct_kmer: args.kallisto_direct_kmer,
-        kallisto_bifrost_find: args.kallisto_bifrost_find,
-        kallisto_sparse_hits: args.kallisto_sparse_hits,
         bias: args.bias,
-        max_bias: 1_000_000,
         fragment_length_samples: args.fragment_length_samples,
         match_cache_size: args.match_cache_size,
         investigation: super::investigation_options_from_env(),
+        ..args.mapping.options()
     };
 
     let cache_allocation = args.match_cache_size.allocation(args.threads)?;

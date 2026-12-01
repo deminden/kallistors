@@ -18,6 +18,115 @@ pub mod transcript_lookup;
 pub mod unitig_window;
 pub mod version;
 
+use kallistors::pseudoalign::{FragmentFilter, PseudoalignOptions, StrandSpecific};
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum Strand {
+    Unstranded,
+    Forward,
+    Reverse,
+}
+
+impl From<Strand> for kallistors::pseudoalign::Strand {
+    fn from(strand: Strand) -> Self {
+        match strand {
+            Strand::Unstranded => Self::Unstranded,
+            Strand::Forward => Self::Forward,
+            Strand::Reverse => Self::Reverse,
+        }
+    }
+}
+
+#[derive(Debug, Default, clap::Args)]
+#[group(skip)]
+struct MappingArgs {
+    #[arg(long)]
+    kallisto_enum: bool,
+    #[arg(long)]
+    kallisto_strict: bool,
+    #[arg(long)]
+    kallisto_local_fallback: bool,
+    #[arg(long)]
+    kallisto_fallback: bool,
+    #[arg(long)]
+    discard_special_only: bool,
+    #[arg(long)]
+    skip_overcrowded_minimizer: bool,
+    #[arg(long)]
+    kallisto_direct_kmer: bool,
+    #[arg(long)]
+    kallisto_bifrost_find: bool,
+    #[arg(long, hide = true, help = "Legacy compatibility option; has no effect")]
+    kallisto_sparse_hits: bool,
+}
+
+impl MappingArgs {
+    fn options(&self) -> PseudoalignOptions {
+        PseudoalignOptions {
+            kallisto_enum: self.kallisto_enum,
+            kallisto_strict: self.kallisto_strict,
+            kallisto_local_fallback: self.kallisto_local_fallback,
+            kallisto_fallback: self.kallisto_fallback,
+            discard_special_only: self.discard_special_only,
+            skip_overcrowded_minimizer: self.skip_overcrowded_minimizer,
+            kallisto_direct_kmer: self.kallisto_direct_kmer,
+            kallisto_bifrost_find: self.kallisto_bifrost_find,
+            kallisto_sparse_hits: self.kallisto_sparse_hits,
+            ..PseudoalignOptions::default()
+        }
+    }
+}
+
+#[derive(Debug, clap::Args)]
+#[group(skip)]
+struct ReadAlignmentArgs {
+    #[arg(long)]
+    single_overhang: bool,
+    #[arg(long, default_value_t = 1)]
+    min_range: usize,
+    #[arg(long)]
+    union: bool,
+    #[arg(long)]
+    no_jump: bool,
+    #[arg(long)]
+    dfk_onlist: bool,
+    #[arg(long)]
+    fr_stranded: bool,
+    #[arg(long)]
+    rf_stranded: bool,
+}
+
+impl ReadAlignmentArgs {
+    fn options(&self, mapping: &MappingArgs) -> anyhow::Result<PseudoalignOptions> {
+        Ok(PseudoalignOptions {
+            min_range: self.min_range,
+            do_union: self.union,
+            dfk_onlist: self.dfk_onlist,
+            no_jump: self.no_jump,
+            strand_specific: strand_specific(self.fr_stranded, self.rf_stranded)?,
+            ..mapping.options()
+        })
+    }
+
+    fn fragment_filter(&self, fragment_length: Option<f64>) -> Option<FragmentFilter> {
+        fragment_length
+            .filter(|&length| length > 0.0)
+            .map(|length| FragmentFilter {
+                fragment_length: length as u32,
+                single_overhang: self.single_overhang,
+            })
+    }
+}
+
+fn strand_specific(fr: bool, rf: bool) -> anyhow::Result<Option<StrandSpecific>> {
+    match (fr, rf) {
+        (true, true) => anyhow::bail!("--fr-stranded and --rf-stranded are mutually exclusive"),
+        (true, false) => Ok(Some(StrandSpecific::FR)),
+        (false, true) => Ok(Some(StrandSpecific::RF)),
+        (false, false) => Ok(None),
+    }
+}
+
 fn env_flag(name: &str) -> bool {
     std::env::var(name)
         .ok()

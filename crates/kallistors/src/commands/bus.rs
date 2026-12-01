@@ -62,48 +62,72 @@ use technology::{
     total_len,
 };
 
-#[derive(Default)]
+#[derive(Debug, Default, clap::Args)]
+#[group(skip)]
 pub struct BusArgs {
-    pub index: Option<PathBuf>,
-    pub out_dir: Option<PathBuf>,
-    pub technology: Option<String>,
-    pub reads: Vec<PathBuf>,
-    pub threads: usize,
-    pub list: bool,
-    pub max_reads: Option<u64>,
-    pub batch: Option<PathBuf>,
-    pub bam: bool,
-    pub pseudobam: bool,
-    pub genomebam: bool,
-    pub gtf: Option<PathBuf>,
-    pub chromosomes: Option<PathBuf>,
-    pub batch_barcodes: bool,
-    pub interleaved: bool,
-    pub tag_sequence: Option<String>,
-    pub long: bool,
-    pub platform: Option<String>,
-    pub error_rate: Option<f64>,
-    pub threshold: Option<f64>,
-    pub unmapped: bool,
-    pub aa: bool,
-    pub num: bool,
-    pub paired: bool,
-    pub unstranded: bool,
-    pub fr_stranded: bool,
-    pub rf_stranded: bool,
-    pub do_union: bool,
-    pub no_jump: bool,
-    pub verbose: bool,
-    pub dfk_onlist: bool,
-    pub kallisto_enum: bool,
-    pub kallisto_strict: bool,
-    pub kallisto_local_fallback: bool,
-    pub kallisto_fallback: bool,
-    pub discard_special_only: bool,
-    pub skip_overcrowded_minimizer: bool,
-    pub kallisto_direct_kmer: bool,
-    pub kallisto_bifrost_find: bool,
-    pub kallisto_sparse_hits: bool,
+    #[arg(short = 'i', long)]
+    index: Option<PathBuf>,
+    #[arg(short = 'o', long = "output-dir", alias = "out")]
+    out_dir: Option<PathBuf>,
+    #[arg(short = 'x', long = "technology")]
+    technology: Option<String>,
+    #[arg(short = 'l', long = "list")]
+    list: bool,
+    #[arg(short = 't', long, default_value_t = 1)]
+    threads: usize,
+    #[arg(short = 'N', long = "numReads")]
+    max_reads: Option<u64>,
+    #[arg(short = 'B', long = "batch")]
+    batch: Option<PathBuf>,
+    #[arg(short = 'b', long)]
+    bam: bool,
+    #[arg(long)]
+    pseudobam: bool,
+    #[arg(long)]
+    genomebam: bool,
+    #[arg(short = 'g', long)]
+    gtf: Option<PathBuf>,
+    #[arg(short = 'c', long)]
+    chromosomes: Option<PathBuf>,
+    #[arg(long = "batch-barcodes")]
+    batch_barcodes: bool,
+    #[arg(long = "inleaved", alias = "interleaved")]
+    interleaved: bool,
+    #[arg(short = 'T', long = "tag")]
+    tag_sequence: Option<String>,
+    #[arg(long)]
+    long: bool,
+    #[arg(short = 'P', long)]
+    platform: Option<String>,
+    #[arg(short = 'e', long = "error-rate")]
+    error_rate: Option<f64>,
+    #[arg(short = 'r', long)]
+    threshold: Option<f64>,
+    #[arg(long)]
+    unmapped: bool,
+    #[arg(long)]
+    aa: bool,
+    #[arg(short = 'n', long)]
+    num: bool,
+    #[arg(long)]
+    paired: bool,
+    #[arg(long)]
+    unstranded: bool,
+    #[arg(long)]
+    fr_stranded: bool,
+    #[arg(long)]
+    rf_stranded: bool,
+    #[arg(long = "union")]
+    do_union: bool,
+    #[arg(long)]
+    no_jump: bool,
+    #[arg(long)]
+    verbose: bool,
+    #[arg(long = "dfk-onlist")]
+    dfk_onlist: bool,
+    #[command(flatten)]
+    mapping: super::MappingArgs,
+    reads: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone)]

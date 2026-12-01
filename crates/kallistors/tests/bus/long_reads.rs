@@ -28,12 +28,7 @@ fn bus_batch_long_writes_one_flens_line_per_batch() {
     )
     .expect("write batch");
 
-    let status = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let status = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("-B")
@@ -73,12 +68,7 @@ fn bus_long_filters_reads_above_unmapped_threshold() {
         &[("seq_read", &transcript), ("seq_novel", &[b'N'; 80])],
     );
 
-    let status = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let status = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("--long")
@@ -153,12 +143,7 @@ fn bus_long_computes_threshold_from_error_rate() {
         &[("seq_read", &transcript), ("seq_novel", &[b'N'; 80])],
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let output = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("--long")
@@ -189,12 +174,7 @@ fn bus_long_computed_threshold_uses_index_k() {
     write_fastq(&r1, &[("cell_read", b"ACGTACGTACGTACGTTTTTTTTTTTTT")]);
     write_fastq(&r2, &[("seq_read", &transcript)]);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let output = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("--long")
@@ -225,12 +205,7 @@ fn bus_long_ignores_paired_flag_for_single_cdna_technologies() {
     write_fastq(&r1, &[("cell_read", b"ACGTACGTACGTACGTTTTTTTTTTTTT")]);
     write_fastq(&r2, &[("seq_read", &transcript)]);
 
-    let status = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let status = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("--long")
@@ -262,12 +237,7 @@ fn bus_smartseq2_long_paired_uses_four_input_files_without_paired_bus() {
     write_fastq(&read1, &[("read1", &transcript)]);
     write_fastq(&read2, &[("read2", &transcript)]);
 
-    let status = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let status = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("SmartSeq2")
         .arg("--long")
@@ -299,12 +269,7 @@ fn bus_platform_errors_clearly() {
     write_fastq(&r1, &[("cell_read", b"ACGTACGTACGTACGTTTTTTTTTTTTT")]);
     write_fastq(&r2, &[("seq_read lane:1", &transcript)]);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let output = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("--long")
@@ -329,12 +294,7 @@ fn bus_ignores_long_read_knobs_when_not_long() {
     write_fastq(&r1, &[("cell", b"ACGTACGTACGTACGTTTTTTTTTTTTT")]);
     write_fastq(&r2, &[("seq", &transcript)]);
 
-    let status = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let status = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("--threshold")
@@ -364,12 +324,7 @@ fn bus_long_invalid_threshold_uses_default() {
     write_fastq(&r1, &[("cell", b"ACGTACGTACGTACGTTTTTTTTTTTTT")]);
     write_fastq(&r2, &[("seq", &transcript)]);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let output = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("--long")

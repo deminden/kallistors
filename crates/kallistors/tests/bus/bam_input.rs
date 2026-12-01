@@ -11,12 +11,7 @@ fn bus_bam_rejects_barcode_tag_longer_than_bus_encoding() {
 
     write_bam(&bam, &[(&transcript, &long_barcode, b"TTTTTTTTTT")]);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let output = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("--bam")
@@ -41,12 +36,7 @@ fn bus_bam_rejects_paired_flag_in_short_read_mode() {
 
     write_bam(&bam, &[(&transcript, b"ACGTACGTACGTACGT", b"TTTTTTTTTT")]);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let output = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV2")
         .arg("--bam")
@@ -127,12 +117,7 @@ fn bus_bam_prefers_raw_barcode_over_corrected_barcode() {
         b"AAAAAAAAAA",
     );
 
-    let status = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let status = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV2")
         .arg("--bam")
@@ -203,12 +188,7 @@ fn bus_bam_long_unmapped_writes_novel_fastq_for_skipped_missing_tag_reads() {
 
     write_bam_with_optional_tags(&bam, &[(&sequence, None, Some(b"TTTTTTTTTT"))]);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let output = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV2")
         .arg("--bam")
@@ -263,12 +243,7 @@ fn bus_bam_skips_secondary_and_supplementary_records_before_counting_num_reads()
         ],
     );
 
-    let status = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let status = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV2")
         .arg("--bam")
@@ -301,12 +276,7 @@ fn bus_bam_long_writes_novel_fastq_for_filtered_reads() {
         ],
     );
 
-    let status = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let status = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV2")
         .arg("--bam")
@@ -352,12 +322,7 @@ fn bus_bam_long_encodes_novel_fastq_quality_scores() {
         &[40; 80],
     );
 
-    let status = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let status = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV2")
         .arg("--bam")
@@ -443,12 +408,7 @@ fn bus_bam_ignores_num_and_keeps_ambiguity_flags() {
 
     write_bam(&bam, &[(&transcript, b"NCGTACGT", b"TTNTTT")]);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let output = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV2")
         .arg("--bam")

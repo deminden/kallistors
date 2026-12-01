@@ -163,12 +163,7 @@ fn bus_without_technology_infers_paired_batch_rows() {
     )
     .expect("write batch");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let output = bus_command(&index, &out_dir)
         .arg("--batch")
         .arg(&batch)
         .output()
@@ -222,12 +217,7 @@ fn bus_without_technology_rejects_mixed_batch_row_widths() {
     )
     .expect("write batch");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let output = bus_command(&index, &out_dir)
         .arg("--batch")
         .arg(&batch)
         .arg("--paired")
@@ -369,12 +359,7 @@ fn bus_batch_resolves_relative_paths_from_batch_file_directory() {
     write_fastq(&r2, &[("seq", &transcript)]);
     fs::write(&batch, "sample_a\tsample_r1.fastq\tsample_r2.fastq\n").expect("write batch");
 
-    let status = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let status = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("-B")
@@ -402,12 +387,7 @@ fn bus_batch_rejects_wrong_number_of_files_per_row() {
     write_fastq(&r1, &[("cell", b"ACGTACGTACGTACGTTTTTTTTTTTTT")]);
     fs::write(&batch, format!("sample_a\t{}\n", r1.display())).expect("write batch");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let output = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("-B")
@@ -448,12 +428,7 @@ fn bus_batch_barcodes_requires_batch_mode() {
     write_fastq(&r1, &[("cell", b"ACGTACGTACGTACGTTTTTTTTTTTTT")]);
     write_fastq(&r2, &[("seq", &transcript)]);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let output = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("--batch-barcodes")
@@ -525,12 +500,7 @@ fn bus_batch_rejects_missing_read_file_clearly() {
     )
     .expect("write batch file");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let output = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("--batch")
@@ -583,12 +553,7 @@ fn bus_batch_reuses_barcode_for_repeated_sample_ids() {
     )
     .expect("write batch");
 
-    let status = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let status = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("-B")
@@ -708,12 +673,7 @@ fn bus_batch_unmapped_writes_ratio_per_processed_read() {
     )
     .expect("write batch");
 
-    let status = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let status = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("-B")
@@ -757,12 +717,7 @@ fn bus_batch_num_reads_larger_than_input_returns_error_after_writing_outputs() {
     )
     .expect("write batch");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let output = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("--batch")

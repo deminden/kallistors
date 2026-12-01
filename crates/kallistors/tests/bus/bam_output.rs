@@ -70,12 +70,7 @@ fn bus_smartseq3_missing_tag_keeps_prefix_in_pseudobam_read() {
     write_fastq_with_qualities(&r1, &[("r1", &r1_sequence, &r1_quality)]);
     write_fastq(&r2, &[("r2", &r2_sequence)]);
 
-    let status = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let status = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("SMARTSEQ3")
         .arg("--pseudobam")
@@ -92,13 +87,7 @@ fn bus_smartseq3_missing_tag_keeps_prefix_in_pseudobam_read() {
     assert_eq!(bus_records.len(), 1);
     assert_eq!(bus_records[0].umi, u64::MAX);
 
-    let bam = fs::File::open(out_dir.join("pseudoalignments.bam")).expect("open pseudobam");
-    let mut reader = noodles_bam::io::Reader::new(bam);
-    let _header = reader.read_header().expect("read pseudobam header");
-    let records = reader
-        .records()
-        .collect::<Result<Vec<_>, _>>()
-        .expect("read pseudobam records");
+    let (_header, records) = read_bam(&out_dir.join("pseudoalignments.bam"));
     assert_eq!(records.len(), 2);
     assert_eq!(
         records[0].sequence().iter().collect::<Vec<_>>(),
@@ -125,12 +114,7 @@ fn bus_pseudobam_rejects_unpaired_multi_sequence_technology() {
     write_fastq(&r1, &[("cell", b"ACGTACGT")]);
     write_fastq(&r2, &[("seq", &transcript)]);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let output = bus_command(&index, &out_dir)
         .arg("-x=-1,-1,-1:0,0,4:1,0,31,1,31,62")
         .arg("--pseudobam")
         .arg(&r1)
@@ -154,12 +138,7 @@ fn bus_rejects_pseudobam_and_genomebam_together() {
     write_fastq(&r1, &[("cell", b"ACGTACGTACGTACGTTTTTTTTTTTTT")]);
     write_fastq(&r2, &[("seq", &transcript)]);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let output = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("--pseudobam")
@@ -192,12 +171,7 @@ fn bus_pseudobam_writes_transcriptome_bam() {
     write_fastq(&r1, &[("cell_read", b"ACGTACGTACGTACGTTTTTTTTTTTTT")]);
     write_fastq_with_qualities(&r2, &[("seq_read", &transcript, &qualities)]);
 
-    let status = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let status = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("--pseudobam")
@@ -207,14 +181,8 @@ fn bus_pseudobam_writes_transcriptome_bam() {
         .expect("run kallistors bus --pseudobam");
     assert!(status.success());
 
-    let bam = fs::File::open(out_dir.join("pseudoalignments.bam")).expect("open pseudobam");
-    let mut reader = noodles_bam::io::Reader::new(bam);
-    let header = reader.read_header().expect("read pseudobam header");
+    let (header, records) = read_bam(&out_dir.join("pseudoalignments.bam"));
     assert_eq!(header.reference_sequences().len(), 1);
-    let records = reader
-        .records()
-        .collect::<Result<Vec<_>, _>>()
-        .expect("read pseudobam records");
     assert_eq!(records.len(), 1);
     assert_eq!(
         records[0].name().map(|name| name.as_ref()),
@@ -248,12 +216,7 @@ fn bus_pseudobam_writes_one_record_per_paired_mate() {
     write_fastq_with_qualities(&r1, &[("read", mate1, &qual1)]);
     write_fastq_with_qualities(&r2, &[("read", mate2, &qual2)]);
 
-    let status = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let status = bus_command(&index, &out_dir)
         .arg("-x=-1,0,0:-1,0,0:0,0,0,1,0,0")
         .arg("--paired")
         .arg("--pseudobam")
@@ -263,13 +226,7 @@ fn bus_pseudobam_writes_one_record_per_paired_mate() {
         .expect("run kallistors paired bus --pseudobam");
     assert!(status.success());
 
-    let bam = fs::File::open(out_dir.join("pseudoalignments.bam")).expect("open pseudobam");
-    let mut reader = noodles_bam::io::Reader::new(bam);
-    let _header = reader.read_header().expect("read pseudobam header");
-    let records = reader
-        .records()
-        .collect::<Result<Vec<_>, _>>()
-        .expect("read pseudobam records");
+    let (_header, records) = read_bam(&out_dir.join("pseudoalignments.bam"));
     assert_eq!(records.len(), 2);
     assert_eq!(records[0].sequence().iter().collect::<Vec<_>>(), mate1);
     assert_eq!(records[1].sequence().iter().collect::<Vec<_>>(), mate2);
@@ -318,12 +275,7 @@ fn bus_pseudobam_marks_unmapped_mate_without_proper_pair_flag() {
     write_fastq(&r1, &[("read", mate1)]);
     write_fastq(&r2, &[("read", &mate2)]);
 
-    let status = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let status = bus_command(&index, &out_dir)
         .arg("-x=-1,0,0:-1,0,0:0,0,0,1,0,0")
         .arg("--paired")
         .arg("--pseudobam")
@@ -333,13 +285,7 @@ fn bus_pseudobam_marks_unmapped_mate_without_proper_pair_flag() {
         .expect("run kallistors paired bus --pseudobam with one unmapped mate");
     assert!(status.success());
 
-    let bam = fs::File::open(out_dir.join("pseudoalignments.bam")).expect("open pseudobam");
-    let mut reader = noodles_bam::io::Reader::new(bam);
-    let _header = reader.read_header().expect("read pseudobam header");
-    let records = reader
-        .records()
-        .collect::<Result<Vec<_>, _>>()
-        .expect("read pseudobam records");
+    let (_header, records) = read_bam(&out_dir.join("pseudoalignments.bam"));
     assert_eq!(records.len(), 2);
     assert!(!records[0].flags().is_unmapped());
     assert!(records[0].flags().is_mate_unmapped());
@@ -382,12 +328,7 @@ fn bus_genomebam_writes_projected_bam() {
     .expect("write GTF");
     fs::write(&chromosomes, "chr1\t1000\n").expect("write chromosomes");
 
-    let status = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let status = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("--genomebam")
@@ -401,15 +342,9 @@ fn bus_genomebam_writes_projected_bam() {
         .expect("run kallistors bus --genomebam");
     assert!(status.success());
 
-    let bam = fs::File::open(out_dir.join("pseudoalignments.bam")).expect("open genomebam");
-    let mut reader = noodles_bam::io::Reader::new(bam);
-    let header = reader.read_header().expect("read genomebam header");
+    let (header, records) = read_bam(&out_dir.join("pseudoalignments.bam"));
     assert_eq!(header.reference_sequences().len(), 1);
     assert!(header.reference_sequences().contains_key(&b"chr1"[..]));
-    let records = reader
-        .records()
-        .collect::<Result<Vec<_>, _>>()
-        .expect("read genomebam records");
     assert_eq!(records.len(), 1);
     assert_eq!(
         records[0].reference_sequence_id().transpose().unwrap(),
@@ -445,12 +380,7 @@ fn bus_genomebam_writes_gene_list_from_exons_without_gene_feature() {
     )
     .expect("write exon-only GTF");
 
-    let status = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let status = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("--genomebam")
@@ -486,12 +416,7 @@ fn bus_genomebam_writes_unmapped_record_without_gtf_projection() {
     )
     .expect("write GTF without transcript exon");
 
-    let status = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let status = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("--genomebam")
@@ -503,13 +428,7 @@ fn bus_genomebam_writes_unmapped_record_without_gtf_projection() {
         .expect("run kallistors bus --genomebam without transcript projection");
     assert!(status.success());
 
-    let bam = fs::File::open(out_dir.join("pseudoalignments.bam")).expect("open genomebam");
-    let mut reader = noodles_bam::io::Reader::new(bam);
-    let _header = reader.read_header().expect("read genomebam header");
-    let records = reader
-        .records()
-        .collect::<Result<Vec<_>, _>>()
-        .expect("read genomebam records");
+    let (_header, records) = read_bam(&out_dir.join("pseudoalignments.bam"));
     assert_eq!(records.len(), 1);
     assert!(records[0].flags().is_unmapped());
     assert!(
@@ -548,12 +467,7 @@ fn bus_genomebam_sorts_records_by_coordinate() {
     )
     .expect("write GTF");
 
-    let status = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let status = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("--genomebam")
@@ -565,13 +479,7 @@ fn bus_genomebam_sorts_records_by_coordinate() {
         .expect("run kallistors bus sorted --genomebam");
     assert!(status.success());
 
-    let bam = fs::File::open(out_dir.join("pseudoalignments.bam")).expect("open genomebam");
-    let mut reader = noodles_bam::io::Reader::new(bam);
-    let _header = reader.read_header().expect("read genomebam header");
-    let records = reader
-        .records()
-        .collect::<Result<Vec<_>, _>>()
-        .expect("read genomebam records");
+    let (_header, records) = read_bam(&out_dir.join("pseudoalignments.bam"));
     assert_eq!(records.len(), 2);
     assert_eq!(records[0].sequence().iter().collect::<Vec<_>>(), early);
     assert_eq!(records[1].sequence().iter().collect::<Vec<_>>(), late);
@@ -609,12 +517,7 @@ fn bus_genomebam_projects_spliced_cigar() {
     )
     .expect("write GTF");
 
-    let status = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let status = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("--genomebam")
@@ -626,13 +529,7 @@ fn bus_genomebam_projects_spliced_cigar() {
         .expect("run kallistors bus spliced --genomebam");
     assert!(status.success());
 
-    let bam = fs::File::open(out_dir.join("pseudoalignments.bam")).expect("open genomebam");
-    let mut reader = noodles_bam::io::Reader::new(bam);
-    let _header = reader.read_header().expect("read genomebam header");
-    let records = reader
-        .records()
-        .collect::<Result<Vec<_>, _>>()
-        .expect("read genomebam records");
+    let (_header, records) = read_bam(&out_dir.join("pseudoalignments.bam"));
     assert_eq!(records.len(), 1);
     let ops = records[0]
         .cigar()
@@ -669,12 +566,7 @@ fn bus_genomebam_projects_negative_strand_spliced_cigar() {
     )
     .expect("write GTF");
 
-    let status = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let status = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("--genomebam")
@@ -686,13 +578,7 @@ fn bus_genomebam_projects_negative_strand_spliced_cigar() {
         .expect("run kallistors bus negative-strand --genomebam");
     assert!(status.success());
 
-    let bam = fs::File::open(out_dir.join("pseudoalignments.bam")).expect("open genomebam");
-    let mut reader = noodles_bam::io::Reader::new(bam);
-    let _header = reader.read_header().expect("read genomebam header");
-    let records = reader
-        .records()
-        .collect::<Result<Vec<_>, _>>()
-        .expect("read genomebam records");
+    let (_header, records) = read_bam(&out_dir.join("pseudoalignments.bam"));
     assert_eq!(records.len(), 1);
     assert!(records[0].flags().is_reverse_complemented());
     assert_eq!(
@@ -725,12 +611,7 @@ fn bus_genomebam_requires_gtf() {
     write_fastq(&r1, &[("cell_read", b"ACGTACGTACGTACGTTTTTTTTTTTTT")]);
     write_fastq(&r2, &[("seq_read", &transcript)]);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let output = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("--genomebam")
@@ -756,12 +637,7 @@ fn bus_genomebam_rejects_missing_gtf_file() {
     write_fastq(&r1, &[("cell_read", b"ACGTACGTACGTACGTTTTTTTTTTTTT")]);
     write_fastq(&r2, &[("seq_read", &transcript)]);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let output = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("--genomebam")
@@ -843,12 +719,7 @@ fn bus_genomebam_rejects_missing_chromosome_file() {
     )
     .expect("write GTF");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let output = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("--genomebam")

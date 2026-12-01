@@ -139,12 +139,7 @@ fn bus_unmapped_writes_ratio_per_processed_read() {
         &[("seq_read", &transcript), ("seq_unmapped", &[b'N'; 80])],
     );
 
-    let status = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let status = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("--unmapped")
@@ -177,12 +172,7 @@ fn bus_zero_pseudoaligned_returns_error_after_writing_outputs() {
     write_fastq(&r1, &[("cell", b"ACGTACGTACGTACGTTTTTTTTTTTTT")]);
     write_fastq(&r2, &[("seq", &[b'N'; 80])]);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let output = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg(&r1)
@@ -212,12 +202,7 @@ fn bus_unpaired_multi_sequence_query_has_only_internal_separator() {
     write_fastq(&r1, &[("r1", b"TTTTNNNN")]);
     write_fastq(&r2, &[("r2", b"NNNN")]);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let output = bus_command(&index, &out_dir)
         .arg("-x=-1,-1,-1:0,0,4:0,4,8,1,0,4")
         .arg("--long")
         .arg("--threshold")
@@ -299,12 +284,7 @@ fn bus_aa_maps_coding_reads_against_aa_index() {
         &[("seq_read", b"TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT")],
     );
 
-    let status = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let status = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("--aa")
@@ -335,12 +315,7 @@ fn bus_aa_ignores_paired_flag_for_single_cdna_technologies() {
         &[("seq_read", b"TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT")],
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let output = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("10XV3")
         .arg("--aa")
@@ -376,12 +351,7 @@ fn bus_aa_rejects_paired_technologies() {
     write_fastq(&r3, &[("read1", b"ATTGCGCAATGTTTTTTTT")]);
     write_fastq(&r4, &[("read2", b"AAAAAAAAAAAAAAAA")]);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_kallistors"))
-        .arg("bus")
-        .arg("-i")
-        .arg(&index)
-        .arg("-o")
-        .arg(&out_dir)
+    let output = bus_command(&index, &out_dir)
         .arg("-x")
         .arg("SMARTSEQ3")
         .arg("--aa")

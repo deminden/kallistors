@@ -72,21 +72,12 @@ pub(super) fn bus_pseudoalign_options(
     strand_specific: Option<kallistors::pseudoalign::StrandSpecific>,
 ) -> kallistors::pseudoalign::PseudoalignOptions {
     kallistors::pseudoalign::PseudoalignOptions {
-        kallisto_enum: args.kallisto_enum,
-        kallisto_strict: args.kallisto_strict,
-        kallisto_local_fallback: args.kallisto_local_fallback,
-        kallisto_fallback: args.kallisto_fallback,
-        discard_special_only: args.discard_special_only,
-        skip_overcrowded_minimizer: args.skip_overcrowded_minimizer,
-        kallisto_direct_kmer: args.kallisto_direct_kmer,
-        kallisto_bifrost_find: args.kallisto_bifrost_find,
-        kallisto_sparse_hits: args.kallisto_sparse_hits,
         strand_specific,
         do_union: args.do_union,
         no_jump: args.no_jump,
         dfk_onlist: args.dfk_onlist || args.aa,
         investigation: super::super::investigation_options_from_env(),
-        ..kallistors::pseudoalign::PseudoalignOptions::default()
+        ..args.mapping.options()
     }
 }
 
@@ -395,12 +386,12 @@ pub(super) fn load_index(
         None
     };
     let options = bus_pseudoalign_options(args, strand);
-    let mut index = if args.kallisto_direct_kmer {
+    let mut index = if args.mapping.kallisto_direct_kmer {
         kallistors::pseudoalign::build_bifrost_index_with_kmer_pos(
             index_path,
             load_strand_annotations,
         )
-    } else if args.kallisto_fallback {
+    } else if args.mapping.kallisto_fallback {
         kallistors::pseudoalign::build_bifrost_index_with_positions_and_kmer(
             index_path,
             load_strand_annotations,

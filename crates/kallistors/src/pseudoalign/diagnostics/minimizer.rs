@@ -9,6 +9,50 @@ use super::super::minimizers::{
 };
 use super::super::{BifrostIndex, MinimizerDebugRow, Strand, encode_kmer_pair};
 
+fn empty_row(read_pos: usize, kmer: String, kmer_canon: String, note: &str) -> MinimizerDebugRow {
+    MinimizerDebugRow {
+        read_pos,
+        kmer,
+        kmer_canon,
+        used_revcomp: false,
+        min_pos: None,
+        min_seq: None,
+        mphf_key: None,
+        mphf_level: None,
+        mphf_hash_raw: None,
+        mphf_hash_domain: None,
+        mphf_bucket: None,
+        mphf_rank: None,
+        mphf_final_hash_hit: None,
+        mphf_hit: false,
+        positions: None,
+        sample_positions: None,
+        matched: false,
+        match_unitig_id: None,
+        match_unitig_pos: None,
+        match_block_idx: None,
+        is_km: None,
+        special_code: None,
+        special_in_dlist: None,
+        special_in_hmap: None,
+        special_uid: None,
+        note: note.to_owned(),
+    }
+}
+
+fn record_candidate(
+    out: &mut Vec<MinimizerDebugRow>,
+    mut row: MinimizerDebugRow,
+    note: &str,
+    fallback: bool,
+) {
+    row.note.push_str(note);
+    if fallback {
+        row.note.push_str("|minhash_fallback");
+    }
+    out.push(row);
+}
+
 /// Debug minimizer lookups and unitig matches for specific read positions.
 pub fn debug_minimizer_lookup(
     index: &BifrostIndex,
@@ -35,68 +79,14 @@ pub fn debug_minimizer_lookup(
 
     for &pos in positions {
         if pos + index.k > seq.len() {
-            out.push(MinimizerDebugRow {
-                read_pos: pos,
-                kmer: "-".to_string(),
-                kmer_canon: "-".to_string(),
-                used_revcomp: false,
-                min_pos: None,
-                min_seq: None,
-                mphf_key: None,
-                mphf_level: None,
-                mphf_hash_raw: None,
-                mphf_hash_domain: None,
-                mphf_bucket: None,
-                mphf_rank: None,
-                mphf_final_hash_hit: None,
-                mphf_hit: false,
-                positions: None,
-                sample_positions: None,
-                matched: false,
-                match_unitig_id: None,
-                match_unitig_pos: None,
-                match_block_idx: None,
-                is_km: None,
-                special_code: None,
-                special_in_dlist: None,
-                special_in_hmap: None,
-                special_uid: None,
-                note: "out_of_range".to_string(),
-            });
+            out.push(empty_row(pos, "-".into(), "-".into(), "out_of_range"));
             continue;
         }
 
         let kmer = &seq[pos..pos + index.k];
         let kmer_text = String::from_utf8_lossy(kmer).into_owned();
         if !fill_revcomp(kmer, &mut rev_buf) {
-            out.push(MinimizerDebugRow {
-                read_pos: pos,
-                kmer: kmer_text.clone(),
-                kmer_canon: kmer_text,
-                used_revcomp: false,
-                min_pos: None,
-                min_seq: None,
-                mphf_key: None,
-                mphf_level: None,
-                mphf_hash_raw: None,
-                mphf_hash_domain: None,
-                mphf_bucket: None,
-                mphf_rank: None,
-                mphf_final_hash_hit: None,
-                mphf_hit: false,
-                positions: None,
-                sample_positions: None,
-                matched: false,
-                match_unitig_id: None,
-                match_unitig_pos: None,
-                match_block_idx: None,
-                is_km: None,
-                special_code: None,
-                special_in_dlist: None,
-                special_in_hmap: None,
-                special_uid: None,
-                note: "invalid_kmer".to_string(),
-            });
+            out.push(empty_row(pos, kmer_text.clone(), kmer_text, "invalid_kmer"));
             continue;
         }
 
@@ -107,139 +97,34 @@ pub fn debug_minimizer_lookup(
         } else {
             kmer
         };
-        let kmer_canon_text = String::from_utf8_lossy(kmer_canon).into_owned();
-        let min_input = if kallisto_bifrost_find || kallisto_strict {
-            kmer_canon
-        } else {
-            kmer
-        };
-        let mut special_code: Option<u64> = None;
-        let mut special_in_dlist: Option<bool> = None;
-        let mut special_in_hmap: Option<bool> = None;
-        let mut special_uid: Option<usize> = None;
+        let mut base = empty_row(
+            pos,
+            kmer_text,
+            String::from_utf8_lossy(kmer_canon).into_owned(),
+            "",
+        );
+        base.used_revcomp = use_revcomp;
         if let Some((fwd, rev)) = encode_kmer_pair(kmer) {
             let code = fwd.min(rev);
-            special_code = Some(code);
-            if let Some(dlist) = index.dlist.as_ref() {
-                special_in_dlist = Some(dlist.contains(&code));
-            }
-            if let Some(map) = index.h_kmer_map.as_ref() {
-                if let Some(&uid) = map.get(&code) {
-                    special_in_hmap = Some(true);
-                    special_uid = Some(uid);
-                } else {
-                    special_in_hmap = Some(false);
-                }
+            base.special_code = Some(code);
+            base.special_in_dlist = index.dlist.as_ref().map(|dlist| dlist.contains(&code));
+            if let Some(map) = &index.h_kmer_map {
+                base.special_uid = map.get(&code).copied();
+                base.special_in_hmap = Some(base.special_uid.is_some());
             }
         }
-        let (mut min_candidates, mut fallback_min) = if kallisto_bifrost_find {
-            match minhash_candidates_for_kmer(min_input, index.g) {
-                Some(v) => v,
-                None => {
-                    out.push(MinimizerDebugRow {
-                        read_pos: pos,
-                        kmer: kmer_text.clone(),
-                        kmer_canon: kmer_canon_text,
-                        used_revcomp: use_revcomp,
-                        min_pos: None,
-                        min_seq: None,
-                        mphf_key: None,
-                        mphf_level: None,
-                        mphf_hash_raw: None,
-                        mphf_hash_domain: None,
-                        mphf_bucket: None,
-                        mphf_rank: None,
-                        mphf_final_hash_hit: None,
-                        mphf_hit: false,
-                        positions: None,
-                        sample_positions: None,
-                        matched: false,
-                        match_unitig_id: None,
-                        match_unitig_pos: None,
-                        match_block_idx: None,
-                        is_km: None,
-                        special_code,
-                        special_in_dlist,
-                        special_in_hmap,
-                        special_uid,
-                        note: "no_minimizer".to_string(),
-                    });
-                    continue;
-                }
-            }
+
+        let candidates = if kallisto_bifrost_find {
+            minhash_candidates_for_kmer(kmer_canon, index.g)
+        } else if kallisto_strict {
+            minimizer_for_kmer_strict(kmer_canon, index.g).map(|value| (vec![value], None))
         } else {
-            let candidates = if kallisto_strict {
-                match minimizer_for_kmer_strict(min_input, index.g) {
-                    Some(v) => vec![v],
-                    None => {
-                        out.push(MinimizerDebugRow {
-                            read_pos: pos,
-                            kmer: kmer_text.clone(),
-                            kmer_canon: kmer_canon_text,
-                            used_revcomp: use_revcomp,
-                            min_pos: None,
-                            min_seq: None,
-                            mphf_key: None,
-                            mphf_level: None,
-                            mphf_hash_raw: None,
-                            mphf_hash_domain: None,
-                            mphf_bucket: None,
-                            mphf_rank: None,
-                            mphf_final_hash_hit: None,
-                            mphf_hit: false,
-                            positions: None,
-                            sample_positions: None,
-                            matched: false,
-                            match_unitig_id: None,
-                            match_unitig_pos: None,
-                            match_block_idx: None,
-                            is_km: None,
-                            special_code,
-                            special_in_dlist,
-                            special_in_hmap,
-                            special_uid,
-                            note: "no_minimizer".to_string(),
-                        });
-                        continue;
-                    }
-                }
-            } else {
-                match minimizers_for_kmer(min_input, index.g) {
-                    Some(v) => v,
-                    None => {
-                        out.push(MinimizerDebugRow {
-                            read_pos: pos,
-                            kmer: kmer_text.clone(),
-                            kmer_canon: kmer_canon_text,
-                            used_revcomp: use_revcomp,
-                            min_pos: None,
-                            min_seq: None,
-                            mphf_key: None,
-                            mphf_level: None,
-                            mphf_hash_raw: None,
-                            mphf_hash_domain: None,
-                            mphf_bucket: None,
-                            mphf_rank: None,
-                            mphf_final_hash_hit: None,
-                            mphf_hit: false,
-                            positions: None,
-                            sample_positions: None,
-                            matched: false,
-                            match_unitig_id: None,
-                            match_unitig_pos: None,
-                            match_block_idx: None,
-                            is_km: None,
-                            special_code,
-                            special_in_dlist,
-                            special_in_hmap,
-                            special_uid,
-                            note: "no_minimizer".to_string(),
-                        });
-                        continue;
-                    }
-                }
-            };
-            (candidates, None)
+            minimizers_for_kmer(kmer, index.g).map(|values| (values, None))
+        };
+        let Some((mut min_candidates, mut fallback_min)) = candidates else {
+            base.note = "no_minimizer".into();
+            out.push(base);
+            continue;
         };
 
         let mut fallback_active = false;
@@ -256,83 +141,33 @@ pub fn debug_minimizer_lookup(
                 } else {
                     diff.saturating_sub(min_pos)
                 };
-                let min_seq = kmer_canon
+                let (min_idx, mphf_debug) = index.mphf.debug_lookup(&min_bytes);
+                let mut row = base.clone();
+                row.min_pos = Some(min_pos);
+                row.min_seq = kmer_canon
                     .get(min_pos..min_pos + index.g)
                     .map(|v| String::from_utf8_lossy(v).into_owned());
-                let (min_idx, mphf_debug) = index.mphf.debug_lookup(&min_bytes);
-                let mphf_key = Some(format_mphf_key(&min_bytes));
+                row.mphf_key = Some(format_mphf_key(&min_bytes));
+                row.mphf_level = Some(mphf_debug.level);
+                row.mphf_hash_raw = Some(mphf_debug.hash_raw);
+                row.mphf_hash_domain = Some(mphf_debug.hash_domain);
+                row.mphf_bucket = mphf_debug.bucket;
+                row.mphf_rank = mphf_debug.rank;
+                row.mphf_final_hash_hit = Some(mphf_debug.final_hash_hit);
                 let Some(min_idx) = min_idx else {
-                    let mut note = "mphf_miss".to_string();
-                    if fallback_active {
-                        note.push_str("|minhash_fallback");
-                    }
-                    out.push(MinimizerDebugRow {
-                        read_pos: pos,
-                        kmer: kmer_text.clone(),
-                        kmer_canon: kmer_canon_text.clone(),
-                        used_revcomp: use_revcomp,
-                        min_pos: Some(min_pos),
-                        min_seq,
-                        mphf_key,
-                        mphf_level: Some(mphf_debug.level),
-                        mphf_hash_raw: Some(mphf_debug.hash_raw),
-                        mphf_hash_domain: Some(mphf_debug.hash_domain),
-                        mphf_bucket: mphf_debug.bucket,
-                        mphf_rank: mphf_debug.rank,
-                        mphf_final_hash_hit: Some(mphf_debug.final_hash_hit),
-                        mphf_hit: false,
-                        positions: None,
-                        sample_positions: None,
-                        matched: false,
-                        match_unitig_id: None,
-                        match_unitig_pos: None,
-                        match_block_idx: None,
-                        is_km: None,
-                        special_code,
-                        special_in_dlist,
-                        special_in_hmap,
-                        special_uid,
-                        note,
-                    });
+                    record_candidate(&mut out, row, "mphf_miss", fallback_active);
                     continue;
                 };
 
                 let positions = &index.minz_positions[min_idx as usize];
+                row.mphf_hit = true;
+                row.positions = Some(positions.len());
                 if positions.is_empty() {
-                    let mut note = "no_positions".to_string();
-                    if fallback_active {
-                        note.push_str("|minhash_fallback");
-                    }
-                    out.push(MinimizerDebugRow {
-                        read_pos: pos,
-                        kmer: kmer_text.clone(),
-                        kmer_canon: kmer_canon_text.clone(),
-                        used_revcomp: use_revcomp,
-                        min_pos: Some(min_pos),
-                        min_seq,
-                        mphf_key,
-                        mphf_level: Some(mphf_debug.level),
-                        mphf_hash_raw: Some(mphf_debug.hash_raw),
-                        mphf_hash_domain: Some(mphf_debug.hash_domain),
-                        mphf_bucket: mphf_debug.bucket,
-                        mphf_rank: mphf_debug.rank,
-                        mphf_final_hash_hit: Some(mphf_debug.final_hash_hit),
-                        mphf_hit: true,
-                        positions: Some(0),
-                        sample_positions: Some("-".to_string()),
-                        matched: false,
-                        match_unitig_id: None,
-                        match_unitig_pos: None,
-                        match_block_idx: None,
-                        is_km: None,
-                        special_code,
-                        special_in_dlist,
-                        special_in_hmap,
-                        special_uid,
-                        note,
-                    });
+                    row.sample_positions = Some("-".into());
+                    record_candidate(&mut out, row, "no_positions", fallback_active);
                     continue;
                 }
+                row.sample_positions = Some(format_positions_sample(positions));
 
                 let mut matched = None;
                 let mut special_note: Option<&str> = None;
@@ -461,7 +296,6 @@ pub fn debug_minimizer_lookup(
                                         start,
                                     );
                                     matched = Some((uid, start, block_idx, Some(false), false));
-                                    special_note = Some("match_relaxed");
                                     found = true;
                                     break;
                                 }
@@ -473,7 +307,6 @@ pub fn debug_minimizer_lookup(
                                         start,
                                     );
                                     matched = Some((uid, start, block_idx, Some(false), true));
-                                    special_note = Some("match_relaxed");
                                     found = true;
                                     break;
                                 }
@@ -485,57 +318,20 @@ pub fn debug_minimizer_lookup(
                     }
                 }
 
-                let (match_unitig_id, match_unitig_pos, match_block_idx, is_km, note, match_rev) =
-                    if let Some((uid, start, block_idx, is_km, match_rev)) = matched {
-                        (
-                            Some(uid),
-                            Some(start),
-                            block_idx,
-                            is_km,
-                            "match",
-                            Some(match_rev),
-                        )
-                    } else if skip_minimizer {
-                        (None, None, None, None, "special_overcrowded_skip", None)
-                    } else if let Some(note) = special_note {
-                        (None, None, None, None, note, None)
-                    } else {
-                        (None, None, None, None, "no_match", None)
-                    };
-                let used_revcomp = match_rev.unwrap_or(use_revcomp);
-                let mut note_text = note.to_string();
-                if fallback_active {
-                    note_text.push_str("|minhash_fallback");
-                }
-
-                out.push(MinimizerDebugRow {
-                    read_pos: pos,
-                    kmer: kmer_text.clone(),
-                    kmer_canon: kmer_canon_text.clone(),
-                    used_revcomp,
-                    min_pos: Some(min_pos),
-                    min_seq,
-                    mphf_key,
-                    mphf_level: Some(mphf_debug.level),
-                    mphf_hash_raw: Some(mphf_debug.hash_raw),
-                    mphf_hash_domain: Some(mphf_debug.hash_domain),
-                    mphf_bucket: mphf_debug.bucket,
-                    mphf_rank: mphf_debug.rank,
-                    mphf_final_hash_hit: Some(mphf_debug.final_hash_hit),
-                    mphf_hit: true,
-                    positions: Some(positions.len()),
-                    sample_positions: Some(format_positions_sample(positions)),
-                    matched: match_unitig_id.is_some(),
-                    match_unitig_id,
-                    match_unitig_pos,
-                    match_block_idx,
-                    is_km,
-                    special_code,
-                    special_in_dlist,
-                    special_in_hmap,
-                    special_uid,
-                    note: note_text,
-                });
+                let note = if let Some((uid, start, block_idx, is_km, match_rev)) = matched {
+                    row.matched = true;
+                    row.match_unitig_id = Some(uid);
+                    row.match_unitig_pos = Some(start);
+                    row.match_block_idx = block_idx;
+                    row.is_km = is_km;
+                    row.used_revcomp = match_rev;
+                    "match"
+                } else if skip_minimizer {
+                    "special_overcrowded_skip"
+                } else {
+                    special_note.unwrap_or("no_match")
+                };
+                record_candidate(&mut out, row, note, fallback_active);
                 if skip_minimizer {
                     break;
                 }
