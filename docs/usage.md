@@ -82,8 +82,9 @@ that mean, `pseudoalign` does not apply the single-end fragment-length filter.
 
 `kallistors index` defaults to `k = 31` and one thread. When `-m/--min-size` is omitted,
 it selects a kallisto-compatible minimizer length. Pass `-t N` to set the build thread
-count and `--timings` to print timing information. Multiple FASTA files can be supplied
-in input order. Repeated transcript names are rejected by default; `--make-unique`
+count and `--timings` to print timing information. Supply plain or gzip-compressed FASTA
+files in input order. A `.gz` file can contain multiple concatenated gzip members.
+Repeated transcript names are rejected by default; `--make-unique`
 appends numeric suffixes to make them distinct. Keep those renamed identifiers consistent
 with downstream annotations.
 

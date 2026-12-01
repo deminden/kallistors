@@ -1,9 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.6.3
 
-- Read concatenated gzip FASTA during index construction.
+- Stream concatenated gzip FASTA during index construction and reject corrupt or truncated
+  members before writing the index.
 - Update direct dependencies and refresh the lockfile while retaining Rust 1.97 support.
+- Share CLI argument definitions, minimizer diagnostics and BUS test fixtures.
+
+See the [0.6.3 release notes](docs/releases/0.6.3.md).
 
 ## 0.6.2
 
