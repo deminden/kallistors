@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.4
+
+- Add `quant --batch` to quantify multiple samples with one prepared index and separate
+  outputs. See the [0.6.4 release notes](docs/releases/0.6.4.md).
+
 ## 0.6.3
 
 - Stream concatenated gzip FASTA during index construction and reject corrupt or truncated

@@ -17,6 +17,31 @@ Quantification writes `abundance.tsv`, `run_info.json` and, by default, `abundan
 in the output directory. Field names and HDF5 structure follow kallisto conventions.
 Use `--plaintext` to omit HDF5 output and write any bootstrap results as TSV files.
 
+### Quantify a batch of samples
+
+`quant --batch` loads and prepares the index once, then quantifies each sample in manifest
+order. Use a headerless, tab-separated file with one sample per row:
+
+```text
+sample-a	sample-a_R1.fq.gz	sample-a_R2.fq.gz
+sample-b	sample-b_R1.fq.gz	sample-b_R2.fq.gz
+```
+
+```bash
+kallistors quant -i transcripts.idx -o results -t 8 --batch samples.tsv
+```
+
+Paths are relative to the manifest directory unless absolute. Blank lines and lines
+starting with `#` are ignored. IDs must be unique regardless of case, start with an
+ASCII letter or digit, and use only ASCII letters, digits, dots, underscores or hyphens.
+Trailing dots and Windows device names are reserved. Each sample writes its usual
+outputs under `results/<sample-id>/`. A sample error stops the batch and leaves completed
+samples in place.
+
+All samples share CLI options. For single-end batches, use one FASTQ column per row and
+pass `--single -l MEAN -s SD`. Paired batches estimate fragment lengths independently
+for each sample. The index stays in memory during quantification and output.
+
 ### Strand selection
 
 Bulk quantification is unstranded by default. Choose the library's orientation with

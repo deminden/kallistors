@@ -1,5 +1,7 @@
 pub mod helpers;
 
+#[path = "quantification/batch.rs"]
+mod batch;
 #[path = "quantification/bootstrap_h5.rs"]
 mod bootstrap_h5;
 #[path = "quantification/output_compatibility.rs"]
