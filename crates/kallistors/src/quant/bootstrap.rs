@@ -209,7 +209,6 @@ fn em_quantify_fixed_eff_lens_with_pool<const PARALLEL: bool>(
     pool: Option<&rayon::ThreadPool>,
 ) -> QuantResult {
     let num_trans = eff_lens.len();
-    let mut em_work = prepare_em_work(ec_classes, counts, eff_lens);
     // The zero-iteration result includes the uniform prior for inactive IDs.
     if max_iter == 0 {
         let alpha = vec![1.0 / num_trans as f64; num_trans];
@@ -221,7 +220,9 @@ fn em_quantify_fixed_eff_lens_with_pool<const PARALLEL: bool>(
             post_bias: None,
         };
     }
+    let mut em_work = prepare_em_layout(ec_classes, counts, num_trans);
     let mut groups = em_work.group_components();
+    refresh_multi_weights(&mut em_work, eff_lens);
     if PARALLEL {
         components::configure_parallel(
             &mut groups,

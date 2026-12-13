@@ -11,12 +11,12 @@ use models::{
     calc_eff_lens, empirical_frag_lens_by_transcript, mean_frag_lens_by_transcript,
     update_eff_lens_with_pool as update_eff_lens,
 };
-#[cfg(test)]
-use work::sum_scaled_edges;
 use work::{
-    EcScales, EmIncoming, EmMultiEc, EmWork, IncomingEcId, IncomingEcIds, prepare_em_work,
+    EcScales, EmIncoming, EmMultiEc, EmWork, IncomingEcId, IncomingEcIds, prepare_em_layout,
     refresh_multi_weights, refresh_multi_weights_with_ids, weighted_alpha_sum,
 };
+#[cfg(test)]
+use work::{prepare_em_work, sum_scaled_edges};
 
 use core::range::Range;
 use std::collections::HashMap;
@@ -212,7 +212,7 @@ fn em_quantify_input_threaded(
     let mut alpha = vec![1.0 / num_trans as f64; num_trans];
     let mut next_alpha = vec![0.0f64; num_trans];
 
-    let mut em_work = prepare_em_work(&input.ec_list.classes, &input.counts, &eff_lens);
+    let mut em_work = prepare_em_layout(&input.ec_list.classes, &input.counts, num_trans);
     drop(input);
 
     let em_pool = if threads > 1 && !em_work.multi_ecs.is_empty() {
@@ -241,26 +241,25 @@ fn em_quantify_input_threaded(
         && !em_work.multi_ecs.is_empty()
         && (!options.bias || compact_bias)
         && options.max_iter != 0;
+    // Build weights once in their final component order, while transcript
+    // IDs still address the original effective lengths.
+    let mut components = (compact || serial_dense).then(|| em_work.group_components());
+    refresh_multi_weights(&mut em_work, &eff_lens);
     let mut scalar_components = None;
-    let mut components = if compact {
-        let mut components = em_work.group_components();
-        components::configure_parallel(&mut components, &em_work, threads);
+    if let Some(groups) = &mut components {
+        if compact {
+            components::configure_parallel(groups, &em_work, threads);
+        }
         em_work.compact_transcript_ids();
         alpha.truncate(em_work.active_transcripts.len());
-        // Compact updates use only their own previous alpha after the denominator barrier.
-        next_alpha = Vec::new();
-        Some(components)
-    } else if serial_dense {
-        // Stable component layout groups independent ECs and active targets.
-        // Each target keeps exactly its original contribution order.
-        scalar_components = Some(em_work.group_components());
-        em_work.compact_transcript_ids();
-        alpha.truncate(em_work.active_transcripts.len());
-        next_alpha.truncate(em_work.active_transcripts.len());
-        None
-    } else {
-        None
-    };
+        if serial_dense {
+            scalar_components = components.take();
+            next_alpha.truncate(em_work.active_transcripts.len());
+        } else {
+            // Compact updates use only their own previous alpha after the denominator barrier.
+            next_alpha = Vec::new();
+        }
+    }
     let dense_active: Vec<usize> = if serial_dense {
         (0..em_work.active_transcripts.len()).collect()
     } else {

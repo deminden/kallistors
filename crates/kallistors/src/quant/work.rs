@@ -195,13 +195,21 @@ impl EmIncoming {
     }
 }
 
-pub(super) fn prepare_em_work(ec_classes: &[Vec<u32>], counts: &[u32], eff_lens: &[f64]) -> EmWork {
+pub(super) fn prepare_em_layout(ec_classes: &[Vec<u32>], counts: &[u32], targets: usize) -> EmWork {
     // Singleton counts are fixed assignments. Only observed multi-target ECs
     // need iterative redistribution, but their original edge order is retained.
-    let mut singleton_alpha = vec![0.0f64; eff_lens.len()];
-    let mut multi_ecs = Vec::new();
-    let mut multi_transcripts = Vec::new();
-    let mut multi_weights = Vec::new();
+    let mut singleton_alpha = vec![0.0f64; targets];
+    // Count only observed edges. Geometric growth can otherwise leave nearly
+    // twice as many slots live while the component layout is being built.
+    let (rows, edges) = ec_classes
+        .iter()
+        .zip(counts)
+        .filter(|(ec, count)| ec.len() > 1 && **count != 0)
+        .fold((0, 0), |(rows, edges), (ec, _)| {
+            (rows + 1, edges + ec.len())
+        });
+    let mut multi_ecs = Vec::with_capacity(rows);
+    let mut multi_transcripts = Vec::with_capacity(edges);
     for (ec_id, ec) in ec_classes.iter().enumerate() {
         let count = counts.get(ec_id).copied().unwrap_or(0) as f64;
         if ec.len() == 1 {
@@ -211,12 +219,7 @@ pub(super) fn prepare_em_work(ec_classes: &[Vec<u32>], counts: &[u32], eff_lens:
             }
         } else if ec.len() > 1 && count != 0.0 {
             let start = multi_transcripts.len();
-            for &tr in ec {
-                let tr = tr as usize;
-                let len = eff_lens.get(tr).copied().unwrap_or(1.0);
-                multi_transcripts.push(tr);
-                multi_weights.push(count / len);
-            }
+            multi_transcripts.extend(ec.iter().map(|&tr| tr as usize));
             multi_ecs.push(EmMultiEc {
                 transcript_range: Range {
                     start,
@@ -226,7 +229,7 @@ pub(super) fn prepare_em_work(ec_classes: &[Vec<u32>], counts: &[u32], eff_lens:
             });
         }
     }
-    let mut active = vec![false; eff_lens.len()];
+    let mut active = vec![false; targets];
     for (tr, &count) in singleton_alpha.iter().enumerate() {
         active[tr] = count != 0.0;
     }
@@ -243,11 +246,19 @@ pub(super) fn prepare_em_work(ec_classes: &[Vec<u32>], counts: &[u32], eff_lens:
         active_transcripts,
         multi_ecs,
         multi_transcripts,
-        multi_weights,
+        multi_weights: Vec::new(),
     }
 }
 
+#[cfg(test)]
+pub(super) fn prepare_em_work(ec_classes: &[Vec<u32>], counts: &[u32], eff_lens: &[f64]) -> EmWork {
+    let mut work = prepare_em_layout(ec_classes, counts, eff_lens.len());
+    refresh_multi_weights(&mut work, eff_lens);
+    work
+}
+
 pub(super) fn refresh_multi_weights(work: &mut EmWork, eff_lens: &[f64]) {
+    work.multi_weights.resize(work.multi_transcripts.len(), 0.0);
     refresh_multi_weights_with_ids(
         &work.multi_ecs,
         &work.multi_transcripts,
