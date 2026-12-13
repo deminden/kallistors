@@ -72,6 +72,9 @@ fn witness(groups: &[EmComponent]) -> Option<usize> {
 
 impl EmWork {
     pub(super) fn group_components(&mut self) -> Vec<EmComponent> {
+        // Weights are materialized only after grouping, while IDs still
+        // address the original transcript lengths.
+        debug_assert!(self.multi_weights.is_empty());
         let mut groups = Components::new(self.singleton_alpha.len());
         for ec in &self.multi_ecs {
             let ids = &self.multi_transcripts[ec.transcript_range];
@@ -135,12 +138,10 @@ impl EmWork {
         debug_assert_eq!(ec_start, order.len());
         let mut ecs = Vec::with_capacity(self.multi_ecs.len());
         let mut transcripts = Vec::with_capacity(self.multi_transcripts.len());
-        let mut weights = Vec::with_capacity(self.multi_weights.len());
         for id in order {
             let ec = &self.multi_ecs[id];
             let start = transcripts.len();
             transcripts.extend_from_slice(&self.multi_transcripts[ec.transcript_range]);
-            weights.extend_from_slice(&self.multi_weights[ec.transcript_range]);
             ecs.push(EmMultiEc {
                 transcript_range: core::range::Range {
                     start,
@@ -151,7 +152,6 @@ impl EmWork {
         }
         self.multi_ecs = ecs;
         self.multi_transcripts = transcripts;
-        self.multi_weights = weights;
         components
     }
 }

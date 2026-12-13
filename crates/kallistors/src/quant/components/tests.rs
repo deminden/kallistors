@@ -1,4 +1,45 @@
+use super::super::{prepare_em_layout, refresh_multi_weights};
 use super::*;
+
+#[test]
+fn grouped_weights_match_original_and_dense_transcript_ids() {
+    // Interleave two components with a zero-count row and a missing final count.
+    let classes = [vec![5, 7], vec![0, 4], vec![1, 3], vec![7, 8], vec![2, 6]];
+    let lengths = [1.0, 2.25, 3.0, 4.5, 5.0, 6.25, 7.0, 8.75, 9.5];
+    let mut work = prepare_em_layout(&classes, &[5, 0, 7, 11], lengths.len());
+    let groups = work.group_components();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(work.multi_transcripts, [1, 3, 5, 7, 7, 8]);
+    assert!(work.multi_weights.is_empty());
+
+    let expected = [
+        7.0 / lengths[1],
+        7.0 / lengths[3],
+        5.0 / lengths[5],
+        5.0 / lengths[7],
+        11.0 / lengths[7],
+        11.0 / lengths[8],
+    ]
+    .map(f64::to_bits);
+    let bits = |work: &EmWork| {
+        work.multi_weights
+            .iter()
+            .map(|x| x.to_bits())
+            .collect::<Vec<_>>()
+    };
+    refresh_multi_weights(&mut work, &lengths);
+    assert_eq!(bits(&work), expected);
+
+    work.compact_transcript_ids();
+    let dense_lengths: Vec<_> = work
+        .active_transcripts
+        .iter()
+        .map(|&id| lengths[id])
+        .collect();
+    work.multi_weights.fill(0.0);
+    refresh_multi_weights(&mut work, &dense_lengths);
+    assert_eq!(bits(&work), expected);
+}
 
 #[test]
 fn scalar_tiles_preserve_first_stop_and_reset() {
@@ -58,8 +99,9 @@ fn scalar_tiles_preserve_first_stop_and_reset() {
         ] {
             for (first_iter, min_rounds) in [(0, 0), (0, 2), (49, 50), (51, 50), (0, 200)] {
                 for remaining in [1, 2, 7, 8, 9, 63, 64, 65, 130] {
-                    let mut work = super::super::prepare_em_work(&classes, &counts, &lengths);
+                    let mut work = prepare_em_layout(&classes, &counts, lengths.len());
                     let mut groups = work.group_components();
+                    refresh_multi_weights(&mut work, &lengths);
                     let mut actual: Vec<_> = work
                         .active_transcripts
                         .iter()
@@ -243,8 +285,9 @@ fn exact_fixed_components_resume_after_alpha_reset() {
             .map(|i| vec![(i * 2) as u32, (i * 2 + 1) as u32])
             .collect();
         let lengths: Vec<_> = (0..n).flat_map(|_| [1.0, 2.0]).collect();
-        let mut work = super::super::prepare_em_work(&classes, &vec![1; n], &lengths);
+        let mut work = prepare_em_layout(&classes, &vec![1; n], lengths.len());
         let mut groups = work.group_components();
+        refresh_multi_weights(&mut work, &lengths);
         work.compact_transcript_ids();
         for group in &mut groups {
             group.parallel = parallel;
@@ -382,7 +425,7 @@ fn balanced_union_trees_preserve_every_transcripts_ec_order() {
         }
     }
     let counts: Vec<_> = (1..=classes.len() as u32).collect();
-    let mut work = super::super::prepare_em_work(&classes, &counts, &[1.0; 64]);
+    let mut work = prepare_em_layout(&classes, &counts, 64);
     let visits = |work: &EmWork| {
         let mut visits = vec![Vec::new(); 64];
         for ec in &work.multi_ecs {
@@ -394,6 +437,7 @@ fn balanced_union_trees_preserve_every_transcripts_ec_order() {
     };
     let before = visits(&work);
     let _ = work.group_components();
+    refresh_multi_weights(&mut work, &[1.0; 64]);
     assert_eq!(visits(&work), before);
     assert!(work.active_transcripts[..32].iter().all(|tr| tr % 2 == 0));
     assert!(work.active_transcripts[32..].iter().all(|tr| tr % 2 == 1));
@@ -482,12 +526,10 @@ fn balanced_union_trees_preserve_every_transcripts_ec_order() {
 #[test]
 fn certified_scalar_components_track_nonfinite_fixed_groups_and_resets() {
     let classes = vec![vec![0], vec![1], vec![0, 1], vec![2, 3], vec![4]];
-    let mut work = super::super::prepare_em_work(
-        &classes,
-        &[5, 7, 11, 13, 3],
-        &[1.0, 2.0, f64::NAN, 1.0, 1.0],
-    );
+    let lengths = [1.0, 2.0, f64::NAN, 1.0, 1.0];
+    let mut work = prepare_em_layout(&classes, &[5, 7, 11, 13, 3], lengths.len());
     let mut groups = work.group_components();
+    refresh_multi_weights(&mut work, &lengths);
     work.compact_transcript_ids();
     let mut alpha = vec![0.2; work.singleton_alpha.len()];
     let mut next = vec![0.0; alpha.len()];
@@ -546,7 +588,7 @@ fn certified_scalar_components_track_nonfinite_fixed_groups_and_resets() {
 
 #[test]
 fn parallel_witness_preserves_first_stop_tree_ownership_and_reset() {
-    use super::super::{EcScales, EmIncoming, IncomingEcIds, prepare_em_work};
+    use super::super::{EcScales, EmIncoming, IncomingEcIds};
     for threads in [1, 3] {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
@@ -563,9 +605,10 @@ fn parallel_witness_preserves_first_stop_tree_ownership_and_reset() {
                     classes.extend((0..8).map(|_| vec![0, 1]));
                     let counts = vec![1; classes.len()];
                     let lengths: Vec<_> = (0..70).flat_map(|_| [1.0, 2.0]).collect();
-                    let mut work = prepare_em_work(&classes, &counts, &lengths);
+                    let mut work = prepare_em_layout(&classes, &counts, lengths.len());
                     let mut actual_groups = work.group_components();
                     let mut reference_groups = work.group_components();
+                    refresh_multi_weights(&mut work, &lengths);
                     work.compact_transcript_ids();
                     for group in actual_groups.iter_mut().chain(&mut reference_groups) {
                         group.parallel = parallel;
@@ -645,7 +688,7 @@ fn parallel_witness_preserves_first_stop_tree_ownership_and_reset() {
 
 #[test]
 fn zero_incoming_certificate_preserves_signed_zero_exceptional_and_refresh() {
-    use super::super::{EcScales, EmIncoming, IncomingEcIds, prepare_em_work};
+    use super::super::{EcScales, EmIncoming, IncomingEcIds};
     // Force both scheduling forms and both incoming ID widths. The independent
     // original incoming equations explicitly retain every multiplication.
     for threads in [1, 2, 3] {
@@ -657,9 +700,10 @@ fn zero_incoming_certificate_preserves_signed_zero_exceptional_and_refresh() {
             for wide in [false, true] {
                 for length in [1.0, -2.0, 0.0, f64::INFINITY, f64::NAN] {
                     let classes = vec![vec![0, 1], vec![0, 1], vec![2, 3], vec![3]];
-                    let mut work =
-                        prepare_em_work(&classes, &[5, 7, 11, 3], &[length, 2.0, 1.0, 3.0]);
+                    let lengths = [length, 2.0, 1.0, 3.0];
+                    let mut work = prepare_em_layout(&classes, &[5, 7, 11, 3], lengths.len());
                     let mut groups = work.group_components();
+                    refresh_multi_weights(&mut work, &lengths);
                     work.compact_transcript_ids();
                     for group in &mut groups {
                         group.parallel = parallel;
