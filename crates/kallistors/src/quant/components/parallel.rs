@@ -152,13 +152,14 @@ fn step_parallel<I: crate::quant::IncomingEcId + Sync, const TRACK: bool>(
         changes = 0;
         // Complete every denominator before any alpha update. Each scalar sum
         // retains the serial edge order; only independent results run together.
-        let finite_scales = values
+        let (finite_scales, all_present) = values
             .par_chunks_mut(2)
             .zip(present.par_chunks_mut(2))
             .zip(work.multi_ecs[group.ecs].par_chunks(2))
             .map(|((scale_rows, present_rows), rows)| {
                 let denominators =
                     paired_denominators(rows, ids, &work.multi_weights, alpha, tr_base);
+                let mut all_present = true;
                 for (((scale, present), ec), denominator) in scale_rows
                     .iter_mut()
                     .zip(present_rows)
@@ -166,6 +167,7 @@ fn step_parallel<I: crate::quant::IncomingEcId + Sync, const TRACK: bool>(
                     .zip(denominators)
                 {
                     if denominator < crate::quant::TOLERANCE {
+                        all_present = false;
                         *present = 0;
                         *scale = 0.0;
                     } else {
@@ -173,11 +175,15 @@ fn step_parallel<I: crate::quant::IncomingEcId + Sync, const TRACK: bool>(
                         *scale = ec.count / denominator;
                     }
                 }
-                scale_rows.iter().all(|value| value.is_finite())
+                (
+                    scale_rows.iter().all(|value| value.is_finite()),
+                    all_present,
+                )
             })
             // This reduction still evaluates all denominator chunks.
-            .reduce(|| true, |left, right| left & right);
+            .reduce(|| (true, true), |(f, p), (g, q)| (f & g, p & q));
         let zero_safe = incoming.finite_weights && finite_scales;
+        let present: &[u8] = if all_present { &[] } else { present };
         let (changed, unchanged) = alpha
             .par_chunks_mut(2)
             .enumerate()
@@ -252,7 +258,9 @@ fn sum_incoming<I: crate::quant::IncomingEcId>(
     let mut sum = singleton;
     for (&ec, &weight) in ids.iter().zip(weights) {
         let ec = ec.as_usize() - base;
-        if present[ec] != 0 {
+        // An empty mask certifies that every denominator in this component
+        // passed the guard this round. Missing rows must still skip arithmetic.
+        if present.is_empty() || present[ec] != 0 {
             sum += weight * alpha * values[ec];
         }
     }
@@ -303,6 +311,7 @@ fn step_group<I: crate::quant::IncomingEcId + Sync, const TRACK: bool>(
         changes = 0;
         let mut unchanged = true;
         let mut finite_scales = true;
+        let mut all_present = true;
         for (ec, (scale, present)) in work.multi_ecs[group.ecs]
             .iter()
             .zip(values.iter_mut().zip(present.iter_mut()))
@@ -315,6 +324,7 @@ fn step_group<I: crate::quant::IncomingEcId + Sync, const TRACK: bool>(
                 denominator += alpha[tr.as_usize() - group.transcripts.start] * weight;
             }
             if denominator < crate::quant::TOLERANCE {
+                all_present = false;
                 *present = 0;
                 *scale = 0.0;
             } else {
@@ -324,6 +334,7 @@ fn step_group<I: crate::quant::IncomingEcId + Sync, const TRACK: bool>(
             finite_scales &= scale.is_finite();
         }
         let zero_safe = incoming.finite_weights && finite_scales;
+        let present: &[u8] = if all_present { &[] } else { present };
         for (local, value) in alpha.iter_mut().enumerate() {
             let tr = group.transcripts.start + local;
             let old = *value;
@@ -516,11 +527,11 @@ fn paired_incoming<I: crate::quant::IncomingEcId>(
         .zip(right.ids[..common].iter().zip(&right.weights[..common]))
     {
         let le = left_id.as_usize() - base;
-        if present[le] != 0 {
+        if present.is_empty() || present[le] != 0 {
             sums[0] += lw * left.alpha * values[le];
         }
         let re = right_id.as_usize() - base;
-        if present[re] != 0 {
+        if present.is_empty() || present[re] != 0 {
             sums[1] += rw * right.alpha * values[re];
         }
     }
@@ -600,6 +611,38 @@ fn adjacent_incoming<I: crate::quant::IncomingEcId>(
 #[cfg(test)]
 mod incoming_tests {
     use super::*;
+
+    #[test]
+    fn all_present_mask_keeps_paired_sums_and_uneven_tails_exact() {
+        let ids = [4u32, 5, 6, 7];
+        let weights = [1.0, 1.0, 1.0, 2.0];
+        let values = [1e16, 1.0, 1.0, 0.5];
+        for left in 0..=ids.len() {
+            for right in 0..=ids.len() {
+                let row = |len: usize| IncomingRow {
+                    ids: &ids[..len],
+                    weights: &weights[..len],
+                    singleton: 1.0,
+                    alpha: 1.0,
+                };
+                let sum = |present: &[u8]| {
+                    paired_incoming(
+                        row(left),
+                        row(right),
+                        IncomingScales {
+                            values: &values,
+                            present,
+                            base: 4,
+                            zero_safe: false,
+                        },
+                    )
+                    .map(f64::to_bits)
+                };
+                assert_eq!(sum(&[]), sum(&[1; 4]));
+            }
+        }
+    }
+
     #[test]
     fn incoming_pairs_preserve_order_missing_rows_and_exceptional_bits() {
         let ids = [2usize, 3, 4, 5, 6];
