@@ -4,20 +4,13 @@
 
 ### Performance
 
-- Paired quantification of 4.4M GENCODE v50 pairs at 8 threads takes 4.9 s instead of
-  8.3 s (1.67x): one lock-free match cache shared by all workers, a graph k-mer filter in
-  front of the full lookup, batched MPHF probes and prefetching, overlapped index decoding,
-  parallel decoding of size-tagged gzip members, and a concurrent, one-pass EM. EC sets are
-  identical and abundances agree within floating-point ordering noise.
-- The shared match cache grows with the run's distinct k-mers instead of touching its whole
-  budget: peak RSS at 14 threads falls from 4.5 GB to 2.8 GB.
-
-### Reproducibility
-
-- The paired fragment-length sample no longer depends on the thread count: it is the first
-  qualifying observations in input order, as on one thread. Effective lengths, and through
-  them abundances, are now the same at every thread count. Multithreaded results differ from
-  0.6.2, which tied the sample to the worker count.
+- Estimated 1.25x faster paired-end and 1.17x faster single-end quantification than 0.6.4
+  (geometric means of four GENCODE v50 libraries at 8 threads on an Apple M5). Workers share
+  one lock-free match cache; a graph k-mer filter precedes the full lookup; MPHF probes are
+  batched and prefetched; index decoding overlaps; size-tagged gzip members decode in
+  parallel; and EM runs in one pass with less working memory.
+- Peak RSS at 8 threads is higher than in 0.6.4 for most of these libraries: up to 3.2 GiB,
+  from 2.3-2.6 GiB.
 
 ### API
 
