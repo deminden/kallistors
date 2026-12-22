@@ -133,6 +133,6 @@ outside the supported surface. Long-read filtering is available for BUS workflow
 - [Rust API examples](https://github.com/deminden/kallistors/blob/main/docs/development.md#using-the-rust-library)
 - [Supported behavior and compatibility limits](https://github.com/deminden/kallistors/blob/main/docs/compatibility.md)
 - [Match-cache memory settings](https://github.com/deminden/kallistors/blob/main/docs/match-cache.md)
-- [0.6.4 release notes](https://github.com/deminden/kallistors/blob/main/docs/releases/0.6.4.md)
+- [0.7.0 release notes](https://github.com/deminden/kallistors/blob/v0.7.0/docs/releases/0.7.0.md)
 
 Licensed under the MIT License; see the included `LICENSE` file.

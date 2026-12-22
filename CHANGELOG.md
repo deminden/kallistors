@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.7.0 (unreleased)
+## 0.7.0
+
+See the [0.7.0 release notes](docs/releases/0.7.0.md).
 
 ### Performance
 
