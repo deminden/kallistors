@@ -1,8 +1,8 @@
 # Match-cache sizing
 
-`quant` and `pseudoalign` reuse exact k-mer match answers in a private table for
-each mapping worker. Complete sequence keys and matching flags are checked on
-every cache hit. Changing table capacity changes retention and memory use, not
+`quant` and `pseudoalign` reuse exact k-mer match answers. With several mapping
+workers, they share one table, sized as the sum of the per-worker shares below.
+Complete sequence keys and matching flags are checked on every cache hit. Changing table capacity changes retention and memory use, not
 mapping rules or equivalence-class membership.
 
 ## Automatic budgets
@@ -30,8 +30,8 @@ Together with table rounding, this keeps each worker's effective table at
 are checked before allocating or starting workers.
 
 These defaults are an allocation policy. They do not imply measured speed gains
-at every thread count or on every dataset. The k-mer tables are not shared among
-workers; the immutable index is shared. BUS processing retains its existing
+at every thread count or on every dataset. The shared table starts small
+and grows with the run up to its allowance. BUS processing retains its existing
 cache policy and does not accept this option.
 
 ## Explicit budgets

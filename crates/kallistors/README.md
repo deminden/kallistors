@@ -5,7 +5,7 @@ A high-performance Rust implementation of kallisto-style pseudoalignment and RNA
 Build kallisto v13-compatible indexes, quantify paired-end or single-end reads, and generate
 single-cell BUS output. Use kallistors as a command-line tool or a Rust library.
 
-In the published eight-thread benchmarks, full quantification was **6.1–15.4× faster on
+In the published eight-thread benchmarks, full quantification was an estimated **8.2–17.8× faster on
 GENCODE datasets** and **2.8–3.5× faster on mature-plus-nascent RNA** than original kallisto
 0.52.0. Index construction was **9.2–10.9× faster**.
 
@@ -15,18 +15,22 @@ The published 0.6.0 benchmarks used native release builds on the same Apple Sili
 eight requested threads, one warmup and the median of three measured runs.
 **Speedup = comparator wall time / kallistors wall time**.
 
+GENCODE quantification results are **estimates for 0.7.0**: comparator times from the
+0.6.0 benchmarks divided by median times of a 0.7.0 candidate on the same machine. The candidate used a different fragment-sampling rule from the final code. Mature-plus-nascent,
+PBMC and index results are from 0.6.0 and were not rerun.
+
 ### Full transcript quantification
 
 Timings include index loading, FASTQ decoding, mapping, abundance inference and normal output.
 Ranges cover the measured paired-end and single-end cases; single-end uses read 1.
 
-| Reference and workload | Comparator | Measured speedup |
+| Reference and workload | Comparator | Speedup |
 | --- | --- | ---: |
-| GENCODE v50 ALL, real bulk RNA-seq | kallisto 0.52.0 | **6.07–15.40×** |
+| GENCODE v50 ALL, real bulk RNA-seq | kallisto 0.52.0 | **8.22–17.83×** |
 | Mature + nascent, TT-seq | kallisto 0.52.0 | **2.79–3.54×** |
-| GENCODE v50 ALL, real bulk RNA-seq | Salmon 2.8.0 sketch | **2.07–2.42×** |
-| GENCODE v50 ALL, real bulk RNA-seq | Salmon 2.8.0 selective alignment | **5.16–5.90×** |
-| GENCODE v50 ALL, real bulk RNA-seq | piscem 0.23.0 + piscem-infer 0.7.0 | **2.95–4.03×** |
+| GENCODE v50 ALL, real bulk RNA-seq | Salmon 2.8.0 sketch | **2.48–3.28×** |
+| GENCODE v50 ALL, real bulk RNA-seq | Salmon 2.8.0 selective alignment | **6.43–7.56×** |
+| GENCODE v50 ALL, real bulk RNA-seq | piscem 0.23.0 + piscem-infer 0.7.0 | **3.76–4.78×** |
 | Mature + nascent, TT-seq | Salmon 2.8.0 sketch | **1.00–1.37×** |
 | Mature + nascent, TT-seq | Salmon 2.8.0 selective alignment | **3.77–4.32×** |
 | Mature + nascent, TT-seq | piscem 0.23.0 + piscem-infer 0.7.0 | **1.23–1.31×** |
@@ -111,7 +115,7 @@ for sequence-specific bias correction during quantification.
 
 ```toml
 [dependencies]
-kallistors = "0.6.4"
+kallistors = "0.7.0"
 ```
 
 The library exposes index construction/loading, pseudoalignment and transcript quantification.
