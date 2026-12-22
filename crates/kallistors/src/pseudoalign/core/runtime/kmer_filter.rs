@@ -11,6 +11,15 @@ use crate::pseudoalign::BifrostIndex;
 
 const BITS_PER_KEY: usize = 12;
 const PROBES: u32 = 6;
+/// Largest graph, in k-mers, that gets a filter (768 MiB of blocks). The
+/// filter speeds up mapping on GENCODE v50 (207 million k-mers). On the much
+/// larger mature-plus-nascent graph, building it costs more time than it saves
+/// and adds several GiB.
+const MAX_KMERS: usize = 1 << 29;
+
+fn worth_building(kmers: usize) -> bool {
+    kmers <= MAX_KMERS
+}
 
 #[derive(Clone, Copy, Default)]
 #[repr(C, align(64))]
@@ -51,7 +60,7 @@ fn filter_slot(h: u64, per_partition: usize) -> usize {
 
 impl KmerFilter {
     /// Build from all k-mers of `index` with `threads` workers. `None` when
-    /// the graph uses features this filter does not enumerate.
+    /// the graph uses features this filter does not enumerate or is too large.
     pub(crate) fn build(index: &BifrostIndex, threads: usize) -> Option<Self> {
         if index.use_shade {
             return None;
@@ -83,6 +92,9 @@ impl KmerFilter {
             windows += unitigs.len(id)?.saturating_sub(k - 1);
         }
         windows += km_count + abundant.len();
+        if !worth_building(windows) {
+            return None;
+        }
         let per_partition = (windows * BITS_PER_KEY).div_ceil(512 * PARTITIONS).max(1);
         let blocks = per_partition * PARTITIONS;
         let mut filter = Self {
@@ -238,6 +250,13 @@ mod tests {
                 b"ACGT"[(*state >> 32) as usize % 4]
             })
             .collect()
+    }
+
+    #[test]
+    fn transcriptomes_get_a_filter_and_nascent_graphs_do_not() {
+        assert!(worth_building(207_127_984)); // GENCODE v50
+        assert!(worth_building(MAX_KMERS));
+        assert!(!worth_building(MAX_KMERS + 1));
     }
 
     #[test]

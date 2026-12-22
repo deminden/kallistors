@@ -8,7 +8,8 @@ See the [0.7.0 release notes](docs/releases/0.7.0.md).
 
 - Estimated 1.25x faster paired-end and 1.17x faster single-end quantification than 0.6.4
   (geometric means of four GENCODE v50 libraries at 8 threads on an Apple M5). Workers share
-  one lock-free match cache; a graph k-mer filter precedes the full lookup; MPHF probes are
+  one lock-free match cache; a graph k-mer filter precedes the full lookup
+  (skipped above 2^29 graph k-mers and for BUS); MPHF probes are
   batched and prefetched; index decoding overlaps; size-tagged gzip members decode in
   parallel; and EM runs in one pass with less working memory.
 - Peak RSS at 8 threads is higher than in 0.6.4 for most of these libraries: up to 3.2 GiB,
