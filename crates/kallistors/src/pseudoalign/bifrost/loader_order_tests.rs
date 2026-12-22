@@ -341,6 +341,15 @@ fn parallel_fill_preserves_every_bucket_in_serial_order() {
     assert_eq!(serial.minz_positions.values, parallel.minz_positions.values);
     let compact = build_bifrost_index_quant_threaded(&path, false, 4).unwrap();
     let packed = build_bifrost_index_quant_packed_threaded(&path, 4).unwrap();
+    // BUS mapping never probes the k-mer filter, so its loader must not build it.
+    assert!(packed.kmer_filter.is_some());
+    for positional in [false, true] {
+        let bus = build_bifrost_index_bus_packed_threaded(&path, positional, 4).unwrap();
+        assert!(bus.kmer_filter.is_none());
+        assert_eq!(bus.has_strand_annotations(), positional);
+        assert_eq!(bus.minz_positions.offsets, packed.minz_positions.offsets);
+        assert_eq!(bus.minz_positions.values, packed.minz_positions.values);
+    }
     for (id, seq) in serial.unitigs.iter().enumerate() {
         assert!(packed.unitigs.is_empty());
         assert_eq!(packed.unitig_sequence(id).unwrap().as_ref(), seq);

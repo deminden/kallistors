@@ -37,11 +37,12 @@ mod utils;
 pub use batches::{pseudoalign_paired_batches_threaded, pseudoalign_single_end_batches_threaded};
 use bias::bias_hexamer_for_match;
 pub use bifrost::{
-    BifrostIndex, build_bifrost_index, build_bifrost_index_positional_packed_threaded,
-    build_bifrost_index_quant_deferred_threaded, build_bifrost_index_quant_packed_threaded,
-    build_bifrost_index_quant_threaded, build_bifrost_index_threaded,
-    build_bifrost_index_with_kmer_pos, build_bifrost_index_with_kmer_pos_threaded,
-    build_bifrost_index_with_positions, build_bifrost_index_with_positions_threaded,
+    BifrostIndex, build_bifrost_index, build_bifrost_index_bus_packed_threaded,
+    build_bifrost_index_positional_packed_threaded, build_bifrost_index_quant_deferred_threaded,
+    build_bifrost_index_quant_packed_threaded, build_bifrost_index_quant_threaded,
+    build_bifrost_index_threaded, build_bifrost_index_with_kmer_pos,
+    build_bifrost_index_with_kmer_pos_threaded, build_bifrost_index_with_positions,
+    build_bifrost_index_with_positions_threaded,
 };
 pub use core::local_kmer_hits;
 use core::{

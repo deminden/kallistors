@@ -174,6 +174,12 @@ fn use_packed_positions(
         && !options.kallisto_bifrost_find
         && !options.investigation.any_enabled()
 }
+/// The command an index is loaded for, which selects its packed counting layout.
+enum IndexUse {
+    Mapping,
+    Quant,
+    Bus,
+}
 fn build_mapping_index(
     path: &std::path::Path,
     load_positional_info: bool,
@@ -186,7 +192,14 @@ fn build_mapping_index(
             path, threads, false,
         );
     }
-    build_mapping_index_impl(path, load_positional_info, threads, options, debug, false)
+    build_mapping_index_impl(
+        path,
+        load_positional_info,
+        threads,
+        options,
+        debug,
+        IndexUse::Mapping,
+    )
 }
 fn build_quant_index(
     path: &std::path::Path,
@@ -201,7 +214,27 @@ fn build_quant_index(
             !options.bias,
         );
     }
-    build_mapping_index_impl(path, load_positional_info, threads, options, false, true)
+    build_mapping_index_impl(
+        path,
+        load_positional_info,
+        threads,
+        options,
+        false,
+        IndexUse::Quant,
+    )
+}
+/// Load an index for BUS counting: the `quant` layouts without the k-mer filter.
+fn build_bus_index(
+    path: &std::path::Path,
+    threads: usize,
+    options: kallistors::pseudoalign::PseudoalignOptions,
+) -> kallistors::Result<kallistors::pseudoalign::BifrostIndex> {
+    if use_packed_positions(false, options, false) {
+        return kallistors::pseudoalign::build_bifrost_index_bus_packed_threaded(
+            path, true, threads,
+        );
+    }
+    build_mapping_index_impl(path, false, threads, options, false, IndexUse::Bus)
 }
 fn build_mapping_index_impl(
     path: &std::path::Path,
@@ -209,7 +242,7 @@ fn build_mapping_index_impl(
     threads: usize,
     options: kallistors::pseudoalign::PseudoalignOptions,
     debug: bool,
-    defer_names: bool,
+    index_use: IndexUse,
 ) -> kallistors::Result<kallistors::pseudoalign::BifrostIndex> {
     use kallistors::pseudoalign::*;
     let load_positional_info = load_positional_info || options.strand_specific.is_some();
@@ -233,9 +266,11 @@ fn build_mapping_index_impl(
         build_bifrost_index_with_positions_threaded(path, load_positional_info, threads)
     } else if options.bias {
         build_bifrost_index_quant_threaded(path, false, threads)
-    } else if defer_names {
-        build_bifrost_index_quant_deferred_threaded(path, threads)
     } else {
-        build_bifrost_index_quant_packed_threaded(path, threads)
+        match index_use {
+            IndexUse::Mapping => build_bifrost_index_quant_packed_threaded(path, threads),
+            IndexUse::Quant => build_bifrost_index_quant_deferred_threaded(path, threads),
+            IndexUse::Bus => build_bifrost_index_bus_packed_threaded(path, false, threads),
+        }
     }
 }

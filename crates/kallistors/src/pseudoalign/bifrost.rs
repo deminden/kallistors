@@ -274,6 +274,7 @@ pub fn build_bifrost_index_quant_threaded(
         load_positional_info,
         false,
         false,
+        true,
     )
 }
 
@@ -285,7 +286,7 @@ pub fn build_bifrost_index_quant_packed_threaded(
     path: &Path,
     threads: usize,
 ) -> Result<BifrostIndex> {
-    build_bifrost_index_with_positions_threaded_impl(path, false, threads, false, true, false)
+    build_bifrost_index_with_positions_threaded_impl(path, false, threads, false, true, false, true)
 }
 
 #[doc(hidden)]
@@ -293,7 +294,7 @@ pub fn build_bifrost_index_quant_deferred_threaded(
     path: &Path,
     threads: usize,
 ) -> Result<BifrostIndex> {
-    build_bifrost_index_with_positions_threaded_impl(path, false, threads, false, true, true)
+    build_bifrost_index_with_positions_threaded_impl(path, false, threads, false, true, true, true)
 }
 
 /// Load positional and strand annotations while keeping graph bases packed.
@@ -304,7 +305,34 @@ pub fn build_bifrost_index_positional_packed_threaded(
     threads: usize,
     defer_names: bool,
 ) -> Result<BifrostIndex> {
-    build_bifrost_index_with_positions_threaded_impl(path, true, threads, true, true, defer_names)
+    build_bifrost_index_with_positions_threaded_impl(
+        path,
+        true,
+        threads,
+        true,
+        true,
+        defer_names,
+        true,
+    )
+}
+
+/// Load a packed index for BUS counting, with transcript names deferred.
+/// BUS mapping does not probe the graph k-mer filter, so it is not built.
+#[doc(hidden)]
+pub fn build_bifrost_index_bus_packed_threaded(
+    path: &Path,
+    load_positional_info: bool,
+    threads: usize,
+) -> Result<BifrostIndex> {
+    build_bifrost_index_with_positions_threaded_impl(
+        path,
+        load_positional_info,
+        threads,
+        load_positional_info,
+        true,
+        true,
+        false,
+    )
 }
 
 pub fn build_bifrost_index_with_kmer_pos(
@@ -350,6 +378,7 @@ pub fn build_bifrost_index_with_positions_threaded(
         true,
         false,
         false,
+        true,
     )
 }
 

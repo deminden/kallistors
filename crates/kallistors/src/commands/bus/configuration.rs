@@ -397,21 +397,19 @@ pub(super) fn load_index(
             load_strand_annotations,
         )
     } else if counting::supports(args) {
-        super::super::build_quant_index(index_path, false, args.threads.max(1), options).and_then(
-            |index| {
-                if index.use_shade {
-                    // Shade filtering needs the full annotation representation.
-                    drop(index);
-                    kallistors::pseudoalign::build_bifrost_index_with_positions_threaded(
-                        index_path,
-                        load_strand_annotations,
-                        args.threads.max(1),
-                    )
-                } else {
-                    Ok(index)
-                }
-            },
-        )
+        super::super::build_bus_index(index_path, args.threads.max(1), options).and_then(|index| {
+            if index.use_shade {
+                // Shade filtering needs the full annotation representation.
+                drop(index);
+                kallistors::pseudoalign::build_bifrost_index_with_positions_threaded(
+                    index_path,
+                    load_strand_annotations,
+                    args.threads.max(1),
+                )
+            } else {
+                Ok(index)
+            }
+        })
     } else {
         kallistors::pseudoalign::build_bifrost_index_with_positions_threaded(
             index_path,

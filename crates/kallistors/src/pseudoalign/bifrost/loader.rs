@@ -9,6 +9,7 @@ pub(super) fn build_bifrost_index_with_positions_threaded_impl(
     store_ec_blocks: bool,
     packed_graph: bool,
     defer_names: bool,
+    build_kmer_filter: bool,
 ) -> Result<BifrostIndex> {
     let _header_timing = timing::scoped(Stage::IndexHeaderParse);
     let file = File::open(path).map_err(|_| Error::MissingFile(path.to_path_buf()))?;
@@ -335,7 +336,9 @@ pub(super) fn build_bifrost_index_with_positions_threaded_impl(
         let (decoded, built, filter) = std::thread::scope(|scope| {
             // The node decode leaves cores idle beside the minimizer build;
             // the read-mapping k-mer filter needs only the graph sequences.
-            let filter = (std::env::var_os("KALLISTORS_NO_KMER_FILTER").is_none()).then(|| {
+            let filter = (build_kmer_filter
+                && std::env::var_os("KALLISTORS_NO_KMER_FILTER").is_none())
+            .then(|| {
                 let abundant = &abundant;
                 scope.spawn(move || {
                     super::super::core::KmerFilter::build_from(encoded, abundant, k, filter_threads)
