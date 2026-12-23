@@ -23,7 +23,10 @@ pub(super) use read::{
     ec_for_read_bifrost_single, ec_for_read_bifrost_single_borrowed,
 };
 pub(crate) use runtime::reset_thread_local_caches;
-pub(super) use runtime::{KmerFilter, MatchCacheBudgetScope, SharedMatchTable, fast_path_enabled};
+pub(super) use runtime::{
+    KmerFilter, MatchCacheBudgetScope, SharedMatchTable, ensure_cache_context, fast_path_enabled,
+    with_mphf_lookup_cache,
+};
 
 pub(crate) use filters::filter_ec_by_fragment_and_strand_cow;
 

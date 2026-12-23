@@ -116,7 +116,7 @@ fn produce_batches<R: PackedSeqBatchSource>(
 
 /// One exact-match table for all workers, with the same total budget as the
 /// private tables it replaces, so a k-mer resolved by one worker hits for all.
-fn shared_match_table(
+pub(super) fn shared_match_table(
     entries_per_worker: usize,
     threads: usize,
 ) -> Result<Option<Arc<super::core::SharedMatchTable>>> {
@@ -236,7 +236,7 @@ impl Drop for AbortOnDrop<'_> {
 }
 
 /// Graph k-mer filter that lets workers reject absent k-mers in one load.
-fn shared_kmer_filter(
+pub(super) fn shared_kmer_filter(
     index: &BifrostIndex,
     threads: usize,
 ) -> Option<Arc<super::core::KmerFilter>> {

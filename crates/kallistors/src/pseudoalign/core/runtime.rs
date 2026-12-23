@@ -75,6 +75,26 @@ impl Default for MphfLookupCache {
 }
 
 impl MphfLookupCache {
+    /// Install the state shared by one mapping run and return what was installed before.
+    pub(crate) fn replace_shared(
+        &mut self,
+        matches: Option<std::sync::Arc<SharedMatchTable>>,
+        filter: Option<std::sync::Arc<KmerFilter>>,
+    ) -> (
+        Option<std::sync::Arc<SharedMatchTable>>,
+        Option<std::sync::Arc<KmerFilter>>,
+    ) {
+        (
+            std::mem::replace(&mut self.matches.shared, matches),
+            std::mem::replace(&mut self.kmer_filter, filter),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_shared(&self) -> bool {
+        self.matches.shared.is_some() || self.kmer_filter.is_some()
+    }
+
     #[inline]
     pub(crate) fn query_fingerprint_matches(
         &mut self,
@@ -108,6 +128,8 @@ fn ensure_cache_context_key(context: (u64, usize, usize)) {
         let previous = owner.get();
         if previous != Some(context) {
             if previous.is_some() {
+                // A shared table and filter answer for one graph only.
+                MPHF_LOOKUP_CACHE.with(|cache| cache.borrow_mut().replace_shared(None, None));
                 MPHF_LOOKUP_CACHE
                     .with(|cache| cache.borrow_mut().entries.fill(MphfCacheEntry::default()));
                 MPHF_LOOKUP_CACHE.with(|cache| {

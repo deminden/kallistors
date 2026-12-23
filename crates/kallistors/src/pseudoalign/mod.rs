@@ -30,6 +30,7 @@ mod minimizers;
 mod onlist;
 mod paired;
 mod paired_counting;
+mod session;
 mod single;
 mod threaded;
 mod utils;
@@ -73,6 +74,7 @@ pub use paired::{
     pseudoalign_paired_naive, trace_read_pair_bifrost,
 };
 pub use paired_counting::{PairedCountingResult, ec_for_pair_bifrost_counting};
+pub use session::{MappingSession, MappingWorker};
 pub use single::{
     pseudoalign_single_end, pseudoalign_single_end_bifrost, pseudoalign_single_end_bifrost_debug,
     pseudoalign_single_end_bifrost_debug_with_options,

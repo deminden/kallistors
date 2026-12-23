@@ -47,6 +47,44 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 ```
 
+### Map reads on your own threads
+
+A `MappingSession` shares one match cache and k-mer filter between threads that you manage,
+and returns each read's equivalence class. Create one session per index, and a worker for each
+batch on the thread that maps it. A worker cannot move to another thread.
+
+```rust
+use std::error::Error;
+use std::path::Path;
+
+use kallistors::pseudoalign::{
+    build_bifrost_index_threaded, MappingSession, MatchCacheSize, PseudoalignOptions, Strand,
+};
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let index = build_bifrost_index_threaded(Path::new("path/to/index.idx"), 8)?;
+    let session = MappingSession::new(&index, 8, MatchCacheSize::from_bytes(512 << 20)?)?;
+    let batches: Vec<Vec<Vec<u8>>> = Vec::new(); // sequences, grouped by your reader
+    std::thread::scope(|scope| {
+        for batch in &batches {
+            let session = &session;
+            scope.spawn(move || {
+                let worker = session.worker();
+                for (i, read) in batch.iter().enumerate() {
+                    if let Some(later) = batch.get(i + 2) {
+                        worker.prefetch(later);
+                    }
+                    let _ec = worker.ec(read, Strand::Unstranded, PseudoalignOptions::default());
+                }
+            });
+        }
+    });
+    Ok(())
+}
+```
+
+`MatchCacheSize::AUTO` uses the same [budget](match-cache.md) as `quant`.
+
 ### Quantify paired-end reads
 
 ```rust
