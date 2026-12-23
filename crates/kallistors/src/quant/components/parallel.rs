@@ -892,8 +892,12 @@ mod incoming_tests {
                                 zero_safe: false,
                             },
                         );
-                        assert_eq!(wide.map(f64::to_bits), expected.map(f64::to_bits));
-                        assert_eq!(narrow.map(f64::to_bits), expected.map(f64::to_bits));
+                        // The sign and payload of a computed NaN are unspecified.
+                        let bits = |sums: [f64; 2]| {
+                            sums.map(|x| if x.is_nan() { f64::NAN } else { x }.to_bits())
+                        };
+                        assert_eq!(bits(wide), bits(expected));
+                        assert_eq!(bits(narrow), bits(expected));
                     }
                 }
             }
