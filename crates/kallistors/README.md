@@ -115,7 +115,7 @@ for sequence-specific bias correction during quantification.
 
 ```toml
 [dependencies]
-kallistors = "0.7.0"
+kallistors = "0.7.1"
 ```
 
 The library exposes index construction/loading, pseudoalignment and transcript quantification.

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.1
+
+See the [0.7.1 release notes](docs/releases/0.7.1.md).
+
+- New `MappingSession` and `MappingWorker` give Rust callers that map reads on their own
+  threads the shared match cache, graph k-mer filter and prefetching of the threaded
+  pipelines, while keeping each read's equivalence class.
+- One EM unit test compared the sign bit of NaN sums, which Rust does not define, and failed
+  in optimized builds. It now accepts any NaN.
+
 ## 0.7.0
 
 See the [0.7.0 release notes](docs/releases/0.7.0.md).
