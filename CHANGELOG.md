@@ -6,13 +6,18 @@ See the [0.8.0 release notes](docs/releases/0.8.0.md).
 
 ### Changed
 
-- `quant` has a new default engine. In the measurements for this release it was @PE@x (paired-end) and
-  @SE@x (single-end) as fast as 0.7.0 and used less memory. Equivalence classes were identical in all
+- `quant` has a new default engine. It was 2.2-3.1 times as fast as 0.7.0 on
+  paired-end and 3.1-3.7 times on single-end reads (two GENCODE v50 libraries, 8 threads,
+  Apple M5), with less memory. Equivalence classes were identical in all
   validated libraries; estimated counts differed by at most 1.5e-8 reads.
 - `quant --classic` runs the engine of 0.7. `--bias` and `--bootstrap-samples` select it by themselves.
 - `index` also writes lookup tables, `<index>.tables`, that `quant` loads instead of building them.
-  They roughly double the disk space of an index; `--no-tables` leaves them out. The index
+  They roughly double the disk space of an index and take about 17% more time to build;
+  `--no-tables` leaves them out. The index
   file is unchanged.
+
+- Dependencies are updated to their latest stable versions, except mimalloc: version 3 made
+  `quant` 5-12% slower in CPU cycles, so 0.1.52 stays.
 
 ### Fixed
 

@@ -8,10 +8,12 @@ A high-performance Rust implementation of kallisto-style pseudoalignment and RNA
   piscem + piscem-infer and original kallisto. Nascent single-end at eight threads is
   effectively tied with Salmon sketch.
 - Builds kallisto v13-compatible transcriptome indexes **9.2–10.9× faster** than original
-  kallisto at eight threads in the benchmarks below. Also loads existing compatible indexes.
+  kallisto at eight threads in the benchmarks below (0.6.0, without the lookup tables that
+  0.8.0 adds). Also loads existing compatible indexes.
 - Quantifies paired-end and single-end reads an estimated **8.2–17.8× faster** on the real GENCODE
   datasets and **2.8–3.5× faster** on mature-plus-nascent than original kallisto at eight threads.
-  Version 0.7.0 is about **1.25× faster** than 0.6.4 on paired-end and **1.17×** on single-end reads.
+  These are 0.7.0 results. Version 0.8.0 is **2.2–3.1× faster** than 0.7.0 on paired-end and **3.1–3.7×** on
+  single-end reads; see the [release notes](docs/releases/0.8.0.md#measurements).
   Writes kallisto-style `abundance.tsv`, `run_info.json`, and default `abundance.h5` output.
 - Supports single-cell BUS workflows, including supported BAM input and output modes.
 - Uses memory-efficient storage, exact-match caching and efficient parallel processing.

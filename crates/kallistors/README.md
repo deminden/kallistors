@@ -7,7 +7,8 @@ single-cell BUS output. Use kallistors as a command-line tool or a Rust library.
 
 In the published eight-thread benchmarks, full quantification was an estimated **8.2–17.8× faster on
 GENCODE datasets** and **2.8–3.5× faster on mature-plus-nascent RNA** than original kallisto
-0.52.0. Index construction was **9.2–10.9× faster**.
+0.52.0. Index construction was **9.2–10.9× faster**. Version 0.8.0 quantifies **2.2–3.7× faster**
+than 0.7.0, on which these estimates are based.
 
 ## Performance
 
