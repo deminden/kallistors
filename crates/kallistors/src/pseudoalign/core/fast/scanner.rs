@@ -162,7 +162,6 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
     // transcript here would rescan the whole reference for every read.
     let dlist_onlist = index.onlist.as_deref();
     let filter_onlist = dlist_onlist.filter(|_| !index.onlist_full);
-    let mut any_dlist_kmer = false;
     let mut dlist_early_return = false;
     let mut append_dummy_hit = false;
     let online_intersection = &mut OnlineIntersection {
@@ -199,14 +198,6 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
         }
         let kmer = &seq[pos..pos + index.k];
         let kmer_codes = kmer_cursor.encode(kmer, pos);
-        let kmer_in_dlist = index
-            .dlist
-            .as_ref()
-            .zip(kmer_codes)
-            .is_some_and(|(dlist, (fwd, rev))| dlist.contains(&fwd.min(rev)));
-        if kmer_in_dlist {
-            any_dlist_kmer = true;
-        }
         if !allow_forward_base && !allow_rev_base {
             pos += 1;
             continue;
@@ -217,9 +208,6 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
         };
         let fallback_probe = std::mem::take(&mut fallback_probe_pending);
         let in_backoff = fallback_probe;
-        if dlist_onlist.is_some() && kmer_in_dlist {
-            append_dummy_hit = true;
-        }
         if TRACE && let Some(state) = dbg.as_deref_mut() {
             if !minimizer_candidates_cached_into_with_code(
                 cache,
@@ -851,8 +839,8 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
         pos += 1;
     }
 
-    if !dlist_early_return && any_dlist_kmer && has_hit {
-        append_dummy_hit = dlist_onlist.is_some();
+    if !dlist_early_return && has_hit && dlist_onlist.is_some() {
+        append_dummy_hit = index.read_meets_dlist(seq);
     }
     if !has_hit || (!COUNT_ONLY && hits.is_empty()) {
         return None;

@@ -155,6 +155,18 @@ pub struct BifrostIndex {
 }
 
 impl BifrostIndex {
+    /// Whether the D-list has any k-mer of a read, also one that mapping skips.
+    #[inline]
+    pub(super) fn read_meets_dlist(&self, seq: &[u8]) -> bool {
+        self.dlist.as_ref().is_some_and(|dlist| {
+            let mut cursor = super::ec::KmerPairCursor::new(self.k);
+            seq.windows(self.k).enumerate().any(|(pos, kmer)| {
+                let codes = cursor.encode(kmer, pos);
+                codes.is_some_and(|(forward, reverse)| dlist.contains(&forward.min(reverse)))
+            })
+        })
+    }
+
     /// Request a minimizer's position descriptor and fingerprint.
     #[inline]
     pub(crate) fn prefetch_minimizer(&self, bucket: usize) {

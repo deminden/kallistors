@@ -38,7 +38,6 @@ pub(super) fn scan_read(
     let mut saw_non_special_hit = false;
     // Delay the reference-wide count until a synthetic D-list hit needs its ID.
     let dlist_onlist = index.onlist.as_deref();
-    let mut any_dlist_kmer = false;
     let mut dlist_early_return = false;
     let mut append_dummy_hit = false;
     // Upstream probes one valid k-mer after a failed jump, then resumes its
@@ -54,12 +53,6 @@ pub(super) fn scan_read(
             state.visited_positions.push(pos);
         }
         let kmer = &seq[pos..pos + index.k];
-        let kmer_in_dlist = index.dlist.as_ref().is_some_and(|dlist| {
-            encode_kmer_pair(kmer).is_some_and(|(fwd, rev)| dlist.contains(&fwd.min(rev)))
-        });
-        if kmer_in_dlist {
-            any_dlist_kmer = true;
-        }
         if !allow_forward_base && !allow_rev_base {
             pos += 1;
             continue;
@@ -562,8 +555,8 @@ pub(super) fn scan_read(
     }
 
     // Mirror kallisto's post-loop D-list dummy append in partial mode.
-    if !dlist_early_return && any_dlist_kmer && (has_hit || options.do_union) {
-        append_dummy_hit = dlist_onlist.is_some();
+    if !dlist_early_return && (has_hit || options.do_union) && dlist_onlist.is_some() {
+        append_dummy_hit = index.read_meets_dlist(seq);
     }
 
     finish::finish_read(
