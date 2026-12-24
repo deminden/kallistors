@@ -1,3 +1,4 @@
+use super::raw_index::{decode_compressed_sequence, read_i32_le, read_u64_le};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom, Write};
@@ -166,32 +167,4 @@ fn decode_minimizer_rep(rep: [u8; 8], g: usize) -> String {
         };
     }
     String::from_utf8_lossy(&out).into_owned()
-}
-
-fn read_u64_le<R: Read>(reader: &mut R) -> Result<u64> {
-    let mut buf = [0u8; 8];
-    reader.read_exact(&mut buf)?;
-    Ok(u64::from_le_bytes(buf))
-}
-
-fn read_i32_le<R: Read>(reader: &mut R) -> Result<i32> {
-    let mut buf = [0u8; 4];
-    reader.read_exact(&mut buf)?;
-    Ok(i32::from_le_bytes(buf))
-}
-
-fn decode_compressed_sequence(data: &[u8], len: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(len);
-    for i in 0..len {
-        let byte = data[i >> 2];
-        let shift = (i & 0x3) << 1;
-        let v = (byte >> shift) & 0x03;
-        out.push(match v {
-            0 => b'A',
-            1 => b'C',
-            2 => b'G',
-            _ => b'T',
-        });
-    }
-    out
 }

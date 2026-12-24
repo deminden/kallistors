@@ -582,7 +582,13 @@ pub fn load_with_tables(
                 .push((task, blocks));
         }
     };
-    type Rest = (Vec<u64>, Vec<u64>, BooPhf, Option<HashSet<u64, KmerHash>>);
+    type Rest = (
+        Vec<u64>,
+        Vec<u64>,
+        BooPhf,
+        u64,
+        Option<HashSet<u64, KmerHash>>,
+    );
     let mut rest = || -> Result<Rest> {
         reader.seek(SeekFrom::Start(layout.km_unitigs))?;
         let km_unitigs = read_u64_le(&mut reader)?;
@@ -616,6 +622,7 @@ pub fn load_with_tables(
             km_words,
             h_words,
             mphf,
+            dlist_size,
             (!dlist.is_empty()).then_some(dlist),
         ))
     };
@@ -633,7 +640,7 @@ pub fn load_with_tables(
         (read, rest)
     });
     read?;
-    let (km_words, mut h_words, mphf, dlist) = rest?;
+    let (km_words, mut h_words, mphf, dlist_size, dlist) = rest?;
     let abundant_base = layout.nodes as usize - h_words.len();
     let mut h_kmer_map = (!h_words.is_empty())
         .then(|| HashMap::with_capacity_and_hasher(h_words.len(), KmerHash::default()));
@@ -703,7 +710,7 @@ pub fn load_with_tables(
         k,
     );
     reader.seek(SeekFrom::Start(layout.onlist))?;
-    let (onlist, deferred_names) = loader::read_deferred_onlist(&mut reader)?;
+    let (onlist, deferred_names) = loader::read_deferred_onlist(&mut reader, dlist_size)?;
     Ok(Some(BifrostIndex {
         cache_id: loader::next_cache_id(),
         index_version,

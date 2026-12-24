@@ -1,3 +1,4 @@
+use super::raw_index::{read_i32_le, read_u64_le};
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
@@ -79,16 +80,4 @@ pub fn run(index: PathBuf, out: PathBuf) -> Result<()> {
         writeln!(writer, "{hex}\t{value}")?;
     }
     Ok(())
-}
-
-fn read_u64_le<R: Read>(reader: &mut R) -> Result<u64> {
-    let mut buf = [0u8; 8];
-    reader.read_exact(&mut buf)?;
-    Ok(u64::from_le_bytes(buf))
-}
-
-fn read_i32_le<R: Read>(reader: &mut R) -> Result<i32> {
-    let mut buf = [0u8; 4];
-    reader.read_exact(&mut buf)?;
-    Ok(i32::from_le_bytes(buf))
 }

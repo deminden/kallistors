@@ -1,5 +1,6 @@
 use core::range::RangeInclusive;
 
+use crate::dna::{HASH_CODES, HASH_COMP_CODES, INVALID_BASE_CODE};
 use crate::index::bifrost::{encode_minimizer_rep, wyhash};
 
 use crate::minimizer_hash::{REP_HASH_VALS, grouped_state};
@@ -41,31 +42,6 @@ const REP_ADD_REVERSE: [[u64; 4]; 33] = {
         g += 1;
     }
     table
-};
-const INVALID_BASE_CODE: u8 = 4;
-const HASH_CODES: [u8; 256] = {
-    let mut codes = [INVALID_BASE_CODE; 256];
-    codes[b'A' as usize] = 0;
-    codes[b'a' as usize] = 0;
-    codes[b'C' as usize] = 1;
-    codes[b'c' as usize] = 1;
-    codes[b'T' as usize] = 2;
-    codes[b't' as usize] = 2;
-    codes[b'G' as usize] = 3;
-    codes[b'g' as usize] = 3;
-    codes
-};
-const HASH_COMP_CODES: [u8; 256] = {
-    let mut codes = [INVALID_BASE_CODE; 256];
-    codes[b'T' as usize] = 0;
-    codes[b't' as usize] = 0;
-    codes[b'G' as usize] = 1;
-    codes[b'g' as usize] = 1;
-    codes[b'A' as usize] = 2;
-    codes[b'a' as usize] = 2;
-    codes[b'C' as usize] = 3;
-    codes[b'c' as usize] = 3;
-    codes
 };
 const COMP_BASES: [u8; 256] = {
     let mut bases = [0; 256];
@@ -112,11 +88,15 @@ fn strict_bounds(k: usize, g: usize) -> Option<RangeInclusive<usize>> {
     Some(RangeInclusive { start, last: end })
 }
 
-pub(super) fn minimizers_for_kmer(seq: &[u8], g: usize) -> Option<Vec<([u8; 8], usize)>> {
-    let bounds = strict_bounds(seq.len(), g)?;
+/// The words with the lowest hash among the windows, and that hash.
+fn best_minimizers(
+    seq: &[u8],
+    g: usize,
+    windows: RangeInclusive<usize>,
+) -> Option<(u64, MinimizerCandidates)> {
     let mut best_hash: Option<u64> = None;
     let mut best: Vec<([u8; 8], usize)> = Vec::new();
-    for pos in bounds {
+    for pos in windows {
         let slice = &seq[pos..pos + g];
         let h = rep_hash(slice)?;
         let bytes = encode_minimizer_rep(slice)?;
@@ -136,7 +116,12 @@ pub(super) fn minimizers_for_kmer(seq: &[u8], g: usize) -> Option<Vec<([u8; 8], 
             _ => {}
         }
     }
-    if best.is_empty() { None } else { Some(best) }
+    best_hash.map(|hash| (hash, best))
+}
+
+pub(super) fn minimizers_for_kmer(seq: &[u8], g: usize) -> Option<Vec<([u8; 8], usize)>> {
+    let bounds = strict_bounds(seq.len(), g)?;
+    best_minimizers(seq, g, bounds).map(|(_, best)| best)
 }
 
 pub(super) fn minimizers_for_kmer_into(
@@ -488,31 +473,7 @@ pub(super) fn minhash_primary_for_encoded(
 
 pub(super) fn minhash_primary_for_kmer(seq: &[u8], g: usize) -> Option<(u64, MinimizerCandidates)> {
     let bounds = bifrost_neighbor_bounds(seq.len(), g)?;
-    let mut best_hash: Option<u64> = None;
-    let mut best: Vec<([u8; 8], usize)> = Vec::new();
-
-    for pos in bounds {
-        let slice = &seq[pos..pos + g];
-        let h = rep_hash(slice)?;
-        let bytes = encode_minimizer_rep(slice)?;
-        match best_hash {
-            None => {
-                best_hash = Some(h);
-                best.push((bytes, pos));
-            }
-            Some(min) if h < min => {
-                best_hash = Some(h);
-                best.clear();
-                best.push((bytes, pos));
-            }
-            Some(min) if h == min => {
-                best.push((bytes, pos));
-            }
-            _ => {}
-        }
-    }
-
-    best_hash.map(|h| (h, best))
+    best_minimizers(seq, g, bounds)
 }
 
 pub(super) fn minhash_next_after_hash(

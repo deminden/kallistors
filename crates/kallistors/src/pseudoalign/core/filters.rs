@@ -42,26 +42,7 @@ pub(crate) fn filter_ec_by_fragment_cow<'a>(
     let Some(keep) = fragment_predicate(index, best_match, fragment_length) else {
         return ec;
     };
-    match ec {
-        Cow::Owned(mut values) => {
-            values.retain(|&tr| keep(tr));
-            Cow::Owned(values)
-        }
-        Cow::Borrowed(values) => {
-            let Some(first_reject) = values.iter().position(|&tr| !keep(tr)) else {
-                return Cow::Borrowed(values);
-            };
-            let mut filtered = Vec::with_capacity(values.len().saturating_sub(1));
-            filtered.extend_from_slice(&values[..first_reject]);
-            filtered.extend(
-                values[first_reject + 1..]
-                    .iter()
-                    .copied()
-                    .filter(|&tr| keep(tr)),
-            );
-            Cow::Owned(filtered)
-        }
-    }
+    retain(ec, keep)
 }
 
 /// `filter_ec_by_fragment_cow` for an index with rooms instead of positions.
@@ -325,7 +306,7 @@ pub(crate) fn filter_ec_by_strand_cow<'a>(
     let uniform = uniform.is_some();
     // Both lists ascend, and most of the EC is usually in the block.
     let mut ordinal = 0;
-    let mut keep = |tr: u32| {
+    let keep = |tr: u32| {
         let idx = if same_ec {
             let idx = ordinal;
             ordinal += 1;
@@ -349,18 +330,29 @@ pub(crate) fn filter_ec_by_strand_cow<'a>(
         let sense = strands.at(idx).unwrap_or(2);
         sense == 2 || (((!hit.used_revcomp) == (sense == 1)) == target)
     };
+    retain(ec, keep)
+}
+
+/// Keep some transcripts of a class. A class that stays whole is not copied.
+#[inline(always)]
+fn retain<'a>(ec: Cow<'a, [u32]>, mut keep: impl FnMut(u32) -> bool) -> Cow<'a, [u32]> {
     match ec {
         Cow::Owned(mut values) => {
             values.retain(|&tr| keep(tr));
             Cow::Owned(values)
         }
         Cow::Borrowed(values) => {
-            let Some(first) = values.iter().position(|&tr| !keep(tr)) else {
+            let Some(first_reject) = values.iter().position(|&tr| !keep(tr)) else {
                 return Cow::Borrowed(values);
             };
             let mut filtered = Vec::with_capacity(values.len().saturating_sub(1));
-            filtered.extend_from_slice(&values[..first]);
-            filtered.extend(values[first + 1..].iter().copied().filter(|&tr| keep(tr)));
+            filtered.extend_from_slice(&values[..first_reject]);
+            filtered.extend(
+                values[first_reject + 1..]
+                    .iter()
+                    .copied()
+                    .filter(|&tr| keep(tr)),
+            );
             Cow::Owned(filtered)
         }
     }
@@ -416,7 +408,7 @@ pub(crate) fn filter_ec_by_fragment_and_strand_cow<'a>(
     let target = matches!(mode, StrandSpecific::FR);
     let same_ec = std::ptr::eq(ec.as_ref(), block.ec.as_ref());
     let mut ordinal = 0;
-    let mut keep = |tr: u32| {
+    let keep = |tr: u32| {
         let idx = if same_ec {
             let idx = ordinal;
             ordinal += 1;
@@ -459,21 +451,7 @@ pub(crate) fn filter_ec_by_fragment_and_strand_cow<'a>(
             })
         })
     };
-    match ec {
-        Cow::Owned(mut values) => {
-            values.retain(|&tr| keep(tr));
-            Cow::Owned(values)
-        }
-        Cow::Borrowed(values) => {
-            let Some(first) = values.iter().position(|&tr| !keep(tr)) else {
-                return Cow::Borrowed(values);
-            };
-            let mut filtered = Vec::with_capacity(values.len().saturating_sub(1));
-            filtered.extend_from_slice(&values[..first]);
-            filtered.extend(values[first + 1..].iter().copied().filter(|&tr| keep(tr)));
-            Cow::Owned(filtered)
-        }
-    }
+    retain(ec, keep)
 }
 
 #[inline(always)]

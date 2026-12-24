@@ -700,7 +700,7 @@ pub fn build_kmer_ec_index(path: &Path) -> Result<KmerEcIndex> {
         ecs[idx] = ec;
     }
 
-    let onlist = read_onlist(&mut reader)?;
+    let onlist = read_onlist(&mut reader, dlist_size)?;
 
     Ok(KmerEcIndex {
         k,

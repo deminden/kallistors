@@ -87,6 +87,7 @@ use rdst::RadixSort;
 
 use super::bifrost::{encode_minimizer_rep, wyhash};
 use super::builder::Transcript;
+use crate::dna::{BASE_CODES, HASH_CODES, HASH_COMP_CODES, INVALID_BASE_CODE};
 use crate::minimizer_hash::{REP_HASH_VALS, grouped_state};
 use crate::{Error, Result};
 
@@ -107,7 +108,6 @@ impl Hasher for AnchorHasher {
 }
 type AnchorMap<V> = HashMap<u64, V, BuildHasherDefault<AnchorHasher>>;
 
-const INVALID_BASE_CODE: u8 = 4;
 const PARALLEL_KMER_COLLECTION_MIN: usize = 1_000_000;
 const PARALLEL_TRINFO_COLLECTION_MIN: usize = 1_000_000;
 const SWEEP_BLOCK_MIN_BREAKPOINTS: usize = 32;
@@ -120,42 +120,6 @@ const EDGE_IN_DEGREE_MASK: u32 = 0x7;
 const EDGE_OUT_DEGREE_SHIFT: usize = 3;
 const EDGE_OUT_CODE_SHIFT: usize = 6;
 const EDGE_HAS_NON_SELF_SHIFT: usize = 8;
-const BASE_CODES: [u8; 256] = {
-    let mut codes = [INVALID_BASE_CODE; 256];
-    codes[b'A' as usize] = 0;
-    codes[b'a' as usize] = 0;
-    codes[b'C' as usize] = 1;
-    codes[b'c' as usize] = 1;
-    codes[b'G' as usize] = 2;
-    codes[b'g' as usize] = 2;
-    codes[b'T' as usize] = 3;
-    codes[b't' as usize] = 3;
-    codes
-};
-const HASH_CODES: [u8; 256] = {
-    let mut codes = [INVALID_BASE_CODE; 256];
-    codes[b'A' as usize] = 0;
-    codes[b'a' as usize] = 0;
-    codes[b'C' as usize] = 1;
-    codes[b'c' as usize] = 1;
-    codes[b'T' as usize] = 2;
-    codes[b't' as usize] = 2;
-    codes[b'G' as usize] = 3;
-    codes[b'g' as usize] = 3;
-    codes
-};
-const HASH_COMP_CODES: [u8; 256] = {
-    let mut codes = [INVALID_BASE_CODE; 256];
-    codes[b'T' as usize] = 0;
-    codes[b't' as usize] = 0;
-    codes[b'G' as usize] = 1;
-    codes[b'g' as usize] = 1;
-    codes[b'A' as usize] = 2;
-    codes[b'a' as usize] = 2;
-    codes[b'C' as usize] = 3;
-    codes[b'c' as usize] = 3;
-    codes
-};
 
 type TrInfoShards = Vec<TrInfoShard>;
 

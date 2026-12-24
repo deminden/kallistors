@@ -247,20 +247,11 @@ fn write_debug_report(
             "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             trace.header,
             trace.reason,
-            trace
-                .kmer_pos
-                .map(|v| v.to_string())
-                .unwrap_or_else(|| "-".to_string()),
-            trace
-                .min_pos
-                .map(|v| v.to_string())
-                .unwrap_or_else(|| "-".to_string()),
+            super::or_dash(trace.kmer_pos),
+            super::or_dash(trace.min_pos),
             trace.kmer_seq.as_deref().unwrap_or("-"),
             trace.min_seq.as_deref().unwrap_or("-"),
-            trace
-                .positions
-                .map(|v| v.to_string())
-                .unwrap_or_else(|| "-".to_string()),
+            super::or_dash(trace.positions),
             trace.sample_positions.as_deref().unwrap_or("-"),
             trace.used_revcomp,
         )?;

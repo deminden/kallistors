@@ -38,9 +38,9 @@ pub(super) trait MappingKeys: Sync {
     }
 }
 
-impl MappingKeys for [u64] {
+impl<T: AsRef<[u64]> + Sync + ?Sized> MappingKeys for T {
     fn raw_words(&self) -> Option<&[u64]> {
-        Some(self)
+        Some(self.as_ref())
     }
     #[inline]
     fn window<'a>(
@@ -50,18 +50,18 @@ impl MappingKeys for [u64] {
         count: usize,
         _buffer: &'a mut [u64],
     ) -> &'a [u64] {
-        &self[first..first + count]
+        &self.as_ref()[first..first + count]
     }
 
     #[inline]
     fn word(&self, _lookup: &KmerLookup, index: usize) -> u64 {
-        self[index]
+        self.as_ref()[index]
     }
     fn len(&self) -> usize {
-        self.len()
+        self.as_ref().len()
     }
     fn find(&self, lookup: &KmerLookup, word: u64) -> Option<usize> {
-        lookup.find(self, word)
+        lookup.find(self.as_ref(), word)
     }
     fn find_many_count<const N: usize>(
         &self,
@@ -69,42 +69,7 @@ impl MappingKeys for [u64] {
         words: [u64; N],
         count: usize,
     ) -> [Option<usize>; N] {
-        lookup.find_many_count(self, words, count)
-    }
-}
-
-impl MappingKeys for Vec<u64> {
-    fn raw_words(&self) -> Option<&[u64]> {
-        Some(self)
-    }
-    #[inline]
-    fn window<'a>(
-        &'a self,
-        _lookup: &KmerLookup,
-        first: usize,
-        count: usize,
-        _buffer: &'a mut [u64],
-    ) -> &'a [u64] {
-        &self[first..first + count]
-    }
-
-    #[inline]
-    fn word(&self, _lookup: &KmerLookup, index: usize) -> u64 {
-        self[index]
-    }
-    fn len(&self) -> usize {
-        self.len()
-    }
-    fn find(&self, lookup: &KmerLookup, word: u64) -> Option<usize> {
-        lookup.find(self, word)
-    }
-    fn find_many_count<const N: usize>(
-        &self,
-        lookup: &KmerLookup,
-        words: [u64; N],
-        count: usize,
-    ) -> [Option<usize>; N] {
-        lookup.find_many_count(self, words, count)
+        lookup.find_many_count(self.as_ref(), words, count)
     }
 }
 

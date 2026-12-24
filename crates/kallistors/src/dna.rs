@@ -13,6 +13,31 @@ pub(crate) const BASE_CODES: [u8; 256] = {
     codes[b't' as usize] = 3;
     codes
 };
+/// Codes of bases and of their complements in the hashes of minimizers.
+pub(crate) const HASH_CODES: [u8; 256] = {
+    let mut codes = [INVALID_BASE_CODE; 256];
+    codes[b'A' as usize] = 0;
+    codes[b'a' as usize] = 0;
+    codes[b'C' as usize] = 1;
+    codes[b'c' as usize] = 1;
+    codes[b'T' as usize] = 2;
+    codes[b't' as usize] = 2;
+    codes[b'G' as usize] = 3;
+    codes[b'g' as usize] = 3;
+    codes
+};
+pub(crate) const HASH_COMP_CODES: [u8; 256] = {
+    let mut codes = [INVALID_BASE_CODE; 256];
+    codes[b'T' as usize] = 0;
+    codes[b't' as usize] = 0;
+    codes[b'G' as usize] = 1;
+    codes[b'g' as usize] = 1;
+    codes[b'A' as usize] = 2;
+    codes[b'a' as usize] = 2;
+    codes[b'C' as usize] = 3;
+    codes[b'c' as usize] = 3;
+    codes
+};
 
 #[inline]
 fn zero_byte_high_bits(word: u64) -> u64 {

@@ -1,24 +1,13 @@
 //! Exact native-index minimizer hashing and MPHF level state updates.
 
+use crate::dna::{BASE_CODES, INVALID_BASE_CODE};
+
 const WYHASH_SECRET: [u64; 4] = [
     0xa0761d6478bd642f,
     0xe7037ed1a0b428db,
     0x8ebc6af09c88c6e3,
     0x589965cc75374cc3,
 ];
-const INVALID_BASE_CODE: u8 = 4;
-const BASE_CODES: [u8; 256] = {
-    let mut codes = [INVALID_BASE_CODE; 256];
-    codes[b'A' as usize] = 0;
-    codes[b'a' as usize] = 0;
-    codes[b'C' as usize] = 1;
-    codes[b'c' as usize] = 1;
-    codes[b'G' as usize] = 2;
-    codes[b'g' as usize] = 2;
-    codes[b'T' as usize] = 3;
-    codes[b't' as usize] = 3;
-    codes
-};
 
 pub fn encode_minimizer_rep(seq: &[u8]) -> Option<[u8; 8]> {
     let (fwd, rev) = encode_word_pair(seq)?;

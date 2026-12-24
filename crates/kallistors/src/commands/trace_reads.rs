@@ -474,20 +474,11 @@ pub fn run(args: Args) -> Result<()> {
                 format_gene_names(&trace.ec_after_fragment_filter, map),
                 format_ec(&trace.ec_after_strand_filter),
                 format_gene_names(&trace.ec_after_strand_filter, map),
-                trace
-                    .kmer_pos
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|| "-".to_string()),
-                trace
-                    .min_pos
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|| "-".to_string()),
+                super::or_dash(trace.kmer_pos),
+                super::or_dash(trace.min_pos),
                 trace.kmer_seq.as_deref().unwrap_or("-"),
                 trace.min_seq.as_deref().unwrap_or("-"),
-                trace
-                    .positions
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|| "-".to_string()),
+                super::or_dash(trace.positions),
                 trace.sample_positions.as_deref().unwrap_or("-"),
                 trace.used_revcomp
             )?;
@@ -501,20 +492,11 @@ pub fn run(args: Args) -> Result<()> {
                 format_ec(&trace.ec_before_filters),
                 format_ec(&trace.ec_after_fragment_filter),
                 format_ec(&trace.ec_after_strand_filter),
-                trace
-                    .kmer_pos
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|| "-".to_string()),
-                trace
-                    .min_pos
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|| "-".to_string()),
+                super::or_dash(trace.kmer_pos),
+                super::or_dash(trace.min_pos),
                 trace.kmer_seq.as_deref().unwrap_or("-"),
                 trace.min_seq.as_deref().unwrap_or("-"),
-                trace
-                    .positions
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|| "-".to_string()),
+                super::or_dash(trace.positions),
                 trace.sample_positions.as_deref().unwrap_or("-"),
                 trace.used_revcomp
             )?;

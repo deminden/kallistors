@@ -62,6 +62,9 @@ use rayon::ThreadPoolBuilder;
 use rayon::prelude::*;
 use rdst::RadixSort;
 
+use crate::dna::BASE_CODES;
+#[cfg(test)]
+use crate::dna::INVALID_BASE_CODE;
 use crate::index::bifrost::{BooPhf, read_bitcontainer_values};
 use crate::index::read_block_array_blocks;
 use crate::timing::{self, Stage};
@@ -99,19 +102,6 @@ pub type KmerHash = std::hash::BuildHasherDefault<KmerHasher>;
 
 const LOAD_BATCH_POSITIONS: usize = 1 << 20;
 const LOAD_MIN_PAR_CHUNK: usize = 1 << 14;
-const INVALID_BASE_CODE: u8 = 4;
-const BASE_CODES: [u8; 256] = {
-    let mut codes = [INVALID_BASE_CODE; 256];
-    codes[b'A' as usize] = 0;
-    codes[b'a' as usize] = 0;
-    codes[b'C' as usize] = 1;
-    codes[b'c' as usize] = 1;
-    codes[b'G' as usize] = 2;
-    codes[b'g' as usize] = 2;
-    codes[b'T' as usize] = 3;
-    codes[b't' as usize] = 3;
-    codes
-};
 
 const DECODED_BYTE_BASES: [[u8; 4]; 256] = {
     let mut table = [[0; 4]; 256];

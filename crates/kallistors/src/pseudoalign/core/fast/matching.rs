@@ -1,5 +1,7 @@
 //! Fast k-mer confirmation, matching scratch and hit insertion.
 
+use std::ops::ControlFlow;
+
 use super::*;
 
 static VERIFY_KMER_FILTER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -70,6 +72,89 @@ pub(super) fn bucket_may_match(
         || fingerprint
             == super::super::super::fingerprints::word_fingerprint(u64::from_le_bytes(*key))
         || cache.query_fingerprint_matches(forward, reverse, fingerprint)
+}
+
+/// Compare the read with the graph at one position of a shared minimizer.
+/// `Break` has the answer for the k-mer.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn match_position<const CACHED: bool>(
+    index: &BifrostIndex,
+    pos_id: u64,
+    min_pos: usize,
+    [min_pos_fwd, min_pos_rev]: [usize; 2],
+    diff: usize,
+    [read_fwd, read_rev]: [u64; 2],
+    [allow_forward, allow_rev]: [bool; 2],
+    allow_relaxed: bool,
+    use_revcomp: bool,
+) -> ControlFlow<Option<FastKmerMatch>> {
+    let (unitig_id, rel_pos, is_km) = crate::index::bifrost::decode_pos_id(pos_id);
+    if is_km {
+        let uid = unitig_id as usize;
+        if uid >= index.km_unitig_count() {
+            return ControlFlow::Continue(());
+        }
+        let km_pos = rel_pos as usize;
+        let kmer_canon = if use_revcomp { read_rev } else { read_fwd };
+        if index
+            .encoded_unitigs
+            .km_bases
+            .encode_kmer_at(uid, 0, index.k)
+            != Some(kmer_canon)
+        {
+            return ControlFlow::Continue(());
+        }
+        if min_pos != km_pos && min_pos + km_pos != diff {
+            return ControlFlow::Continue(());
+        }
+        let used_revcomp = use_revcomp;
+        if (used_revcomp && !allow_rev) || (!used_revcomp && !allow_forward) {
+            return ControlFlow::Continue(());
+        }
+        let unitig_id = index.unitig_count() + uid;
+        let Some(block_idx) = block_index_for_position_fast(index, unitig_id, 0) else {
+            return ControlFlow::Break(None);
+        };
+        return ControlFlow::Break(Some(FastKmerMatch {
+            unitig_id,
+            start: 0,
+            block_idx,
+            used_revcomp,
+            forward_strand: !used_revcomp,
+            matched_relaxed: false,
+        }));
+    }
+    let uid = unitig_id as usize;
+    // The encoded matcher validates the node through its metadata lookup.
+    if let Some((start, used_revcomp, matched_relaxed, forward_strand)) =
+        match_unitig_candidate_encoded_typed::<CACHED>(
+            index,
+            uid,
+            rel_pos as usize,
+            diff,
+            min_pos_fwd,
+            min_pos_rev,
+            read_fwd,
+            read_rev,
+            allow_forward,
+            allow_rev,
+            allow_relaxed,
+        )
+    {
+        let Some(block_idx) = block_index_for_position_fast(index, uid, start) else {
+            return ControlFlow::Break(None);
+        };
+        return ControlFlow::Break(Some(FastKmerMatch {
+            unitig_id: uid,
+            start,
+            block_idx,
+            used_revcomp,
+            forward_strand,
+            matched_relaxed,
+        }));
+    }
+    ControlFlow::Continue(())
 }
 
 // Encoded fast path for the common unshaded, non-union pseudoalignment mode.
@@ -165,66 +250,19 @@ pub(super) fn match_kmer_at_pos_fast_uncached_precomputed<const CACHED: bool>(
                 }
                 continue;
             }
-            let (unitig_id, rel_pos, is_km) = crate::index::bifrost::decode_pos_id(pos_id);
-            if is_km {
-                let uid = unitig_id as usize;
-                if uid >= index.km_unitig_count() {
-                    continue;
-                }
-                let km_pos = rel_pos as usize;
-                let kmer_canon = if use_revcomp { read_rev } else { read_fwd };
-                if index
-                    .encoded_unitigs
-                    .km_bases
-                    .encode_kmer_at(uid, 0, index.k)
-                    != Some(kmer_canon)
-                {
-                    continue;
-                }
-                if min_pos != km_pos && min_pos + km_pos != diff {
-                    continue;
-                }
-                let used_revcomp = use_revcomp;
-                if (used_revcomp && !allow_rev) || (!used_revcomp && !allow_forward) {
-                    continue;
-                }
-                let unitig_id = index.unitig_count() + uid;
-                let block_idx = block_index_for_position_fast(index, unitig_id, 0)?;
-                return Some(FastKmerMatch {
-                    unitig_id,
-                    start: 0,
-                    block_idx,
-                    used_revcomp,
-                    forward_strand: !used_revcomp,
-                    matched_relaxed: false,
-                });
-            }
-            let uid = unitig_id as usize;
-            // The encoded matcher validates the node through its metadata lookup.
-            if let Some((start, used_revcomp, matched_relaxed, forward_strand)) =
-                match_unitig_candidate_encoded_typed::<CACHED>(
-                    index,
-                    uid,
-                    rel_pos as usize,
-                    diff,
-                    min_pos_fwd,
-                    min_pos_rev,
-                    read_fwd,
-                    read_rev,
-                    allow_forward,
-                    allow_rev,
-                    allow_relaxed,
-                )
-            {
-                let block_idx = block_index_for_position_fast(index, uid, start)?;
-                return Some(FastKmerMatch {
-                    unitig_id: uid,
-                    start,
-                    block_idx,
-                    used_revcomp,
-                    forward_strand,
-                    matched_relaxed,
-                });
+            let found = match_position::<CACHED>(
+                index,
+                pos_id,
+                min_pos,
+                [min_pos_fwd, min_pos_rev],
+                diff,
+                [read_fwd, read_rev],
+                [allow_forward, allow_rev],
+                allow_relaxed,
+                use_revcomp,
+            );
+            if let ControlFlow::Break(found) = found {
+                return found;
             }
         }
     }
@@ -250,66 +288,19 @@ pub(super) fn match_kmer_at_pos_fast_uncached_precomputed<const CACHED: bool>(
             if unitig_id_raw == u32::MAX {
                 continue;
             }
-            let (unitig_id, rel_pos, is_km) = crate::index::bifrost::decode_pos_id(pos_id);
-            if is_km {
-                let uid = unitig_id as usize;
-                if uid >= index.km_unitig_count() {
-                    continue;
-                }
-                let km_pos = rel_pos as usize;
-                let kmer_canon = if use_revcomp { read_rev } else { read_fwd };
-                if index
-                    .encoded_unitigs
-                    .km_bases
-                    .encode_kmer_at(uid, 0, index.k)
-                    != Some(kmer_canon)
-                {
-                    continue;
-                }
-                if next_pos != km_pos && next_pos + km_pos != diff {
-                    continue;
-                }
-                let used_revcomp = use_revcomp;
-                if (used_revcomp && !allow_rev) || (!used_revcomp && !allow_forward) {
-                    continue;
-                }
-                let unitig_id = index.unitig_count() + uid;
-                let block_idx = block_index_for_position_fast(index, unitig_id, 0)?;
-                return Some(FastKmerMatch {
-                    unitig_id,
-                    start: 0,
-                    block_idx,
-                    used_revcomp,
-                    forward_strand: !used_revcomp,
-                    matched_relaxed: false,
-                });
-            }
-            let uid = unitig_id as usize;
-            // The encoded matcher validates the node through its metadata lookup.
-            if let Some((start, used_revcomp, matched_relaxed, forward_strand)) =
-                match_unitig_candidate_encoded_typed::<CACHED>(
-                    index,
-                    uid,
-                    rel_pos as usize,
-                    diff,
-                    min_pos_fwd,
-                    min_pos_rev,
-                    read_fwd,
-                    read_rev,
-                    allow_forward,
-                    allow_rev,
-                    allow_relaxed,
-                )
-            {
-                let block_idx = block_index_for_position_fast(index, uid, start)?;
-                return Some(FastKmerMatch {
-                    unitig_id: uid,
-                    start,
-                    block_idx,
-                    used_revcomp,
-                    forward_strand,
-                    matched_relaxed,
-                });
+            let found = match_position::<CACHED>(
+                index,
+                pos_id,
+                next_pos,
+                [min_pos_fwd, min_pos_rev],
+                diff,
+                [read_fwd, read_rev],
+                [allow_forward, allow_rev],
+                allow_relaxed,
+                use_revcomp,
+            );
+            if let ControlFlow::Break(found) = found {
+                return found;
             }
         }
     }

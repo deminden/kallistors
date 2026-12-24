@@ -34,25 +34,7 @@ pub fn load_ec_counts(path: &Path) -> Result<EcCountsInput> {
                 Error::InvalidFormat(format!("missing EC list at line {}", line_no + 1))
             })?
             .trim();
-        let mut ids = Vec::new();
-        if !list_str.is_empty() {
-            for token in list_str.split(',') {
-                if token.is_empty() {
-                    continue;
-                }
-                let val: u32 = token.parse().map_err(|_| {
-                    Error::InvalidFormat(format!("invalid transcript id at line {}", line_no + 1))
-                })?;
-                ids.push(val);
-            }
-        }
-        if ec_id != classes.len() {
-            return Err(Error::InvalidFormat(format!(
-                "EC id out of order at line {}",
-                line_no + 1
-            )));
-        }
-        classes.push(ids);
+        crate::ec::push_class(&mut classes, ec_id, list_str, line_no)?;
         counts.push(count);
     }
 

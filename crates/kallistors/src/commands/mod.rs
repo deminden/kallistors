@@ -12,6 +12,7 @@ pub mod minimizer_mphf_keys;
 pub mod minimizer_unitig_mphf_check;
 pub mod pseudoalign;
 pub mod quant;
+mod raw_index;
 pub mod trace_compare;
 pub mod trace_reads;
 pub mod transcript_lookup;
@@ -125,6 +126,10 @@ fn strand_specific(fr: bool, rf: bool) -> anyhow::Result<Option<StrandSpecific>>
         (false, true) => Ok(Some(StrandSpecific::RF)),
         (false, false) => Ok(None),
     }
+}
+
+fn or_dash(value: Option<impl ToString>) -> String {
+    value.map_or_else(|| "-".into(), |value| value.to_string())
 }
 
 fn env_flag(name: &str) -> bool {

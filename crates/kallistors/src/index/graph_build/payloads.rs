@@ -346,6 +346,11 @@ pub(super) fn build_blocks_for_unitig(
         );
     }
 
+    or_empty_block(blocks, kmer_count)
+}
+
+/// A unitig without transcripts still has one block.
+fn or_empty_block(mut blocks: Vec<NodeBlock>, kmer_count: u32) -> Vec<NodeBlock> {
     if blocks.is_empty() {
         blocks.push(NodeBlock {
             lb: 0,
@@ -399,15 +404,7 @@ pub(super) fn build_blocks_for_unitig_by_scan(
         );
     }
 
-    if blocks.is_empty() {
-        blocks.push(NodeBlock {
-            lb: 0,
-            ub: kmer_count,
-            ec: Vec::new(),
-            positions: BlockPositions::default(),
-        });
-    }
-    blocks
+    or_empty_block(blocks, kmer_count)
 }
 
 pub(super) fn remove_active_trinfo(

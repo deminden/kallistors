@@ -228,8 +228,9 @@ fn parse_after_dlist<R: Read + Seek>(
             continue;
         }
 
+        // The stored number includes the k-mers of the D-list.
         let num_trans = match read_i32_le(reader) {
-            Ok(v) => v,
+            Ok(v) => i64::from(v) - i64::try_from(dlist_size).unwrap_or(i64::MAX),
             Err(e) => {
                 last_err = Some(e);
                 continue;

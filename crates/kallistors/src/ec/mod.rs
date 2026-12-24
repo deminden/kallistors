@@ -37,29 +37,7 @@ impl EcList {
             let list_str = parts.next().ok_or_else(|| {
                 Error::InvalidFormat(format!("missing EC list at line {}", line_no + 1))
             })?;
-            let mut ids: Vec<u32> = Vec::new();
-            if !list_str.is_empty() {
-                for token in list_str.split(',') {
-                    if token.is_empty() {
-                        continue;
-                    }
-                    let val: u32 = token.parse().map_err(|_| {
-                        Error::InvalidFormat(format!(
-                            "invalid transcript id at line {}",
-                            line_no + 1
-                        ))
-                    })?;
-                    ids.push(val);
-                }
-            }
-
-            if ec_id != classes.len() {
-                return Err(Error::InvalidFormat(format!(
-                    "EC id out of order at line {}",
-                    line_no + 1
-                )));
-            }
-            classes.push(ids);
+            push_class(&mut classes, ec_id, list_str, line_no)?;
         }
 
         Ok(Self { classes })
@@ -88,6 +66,26 @@ impl EcList {
         }
         Ok(())
     }
+}
+
+/// Add the class that a line of an EC file describes.
+pub(crate) fn push_class(
+    classes: &mut Vec<Vec<u32>>,
+    ec_id: usize,
+    list: &str,
+    line_no: usize,
+) -> Result<()> {
+    let invalid = |what| Error::InvalidFormat(format!("{what} at line {}", line_no + 1));
+    let ids = list
+        .split(',')
+        .filter(|token| !token.is_empty())
+        .map(|token| token.parse().map_err(|_| invalid("invalid transcript id")))
+        .collect::<Result<_>>()?;
+    if ec_id != classes.len() {
+        return Err(invalid("EC id out of order"));
+    }
+    classes.push(ids);
+    Ok(())
 }
 
 #[cfg(test)]

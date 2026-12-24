@@ -1,5 +1,6 @@
 //! Ordered read scanning, jump decisions and online EC folding.
 
+use super::super::count::FinalHitFold;
 use super::*;
 
 /// Slice equality that skips the element comparison when both hits name the
@@ -61,6 +62,31 @@ impl AheadCursor {
             cache.prefetch_streak_key(forward, forward.min(reverse));
         }
     }
+}
+
+/// Follow the fold of all hits, which starts from the online one with the first
+/// hit that the online fold `missed`. Returns whether the read can still map.
+#[inline(always)]
+fn fold_hit<'index>(
+    index: &'index BifrostIndex,
+    hit: Hit,
+    missed: bool,
+    (online, last_online_block): (&mut OnlineIntersection<'index, '_>, Option<(usize, usize)>),
+    (all, diverged): (&mut FinalHitFold<'index>, &mut bool),
+) -> bool {
+    if !*diverged {
+        if !missed {
+            return true;
+        }
+        online.settle();
+        if online.is_empty() {
+            return false;
+        }
+        *all = FinalHitFold::from_online(online.initial, online.owned, last_online_block);
+        *diverged = true;
+    }
+    all.push(index, hit, online.reuse.as_deref_mut());
+    !all.rejected
 }
 
 /// No transcript agrees with all hits of the read.
@@ -128,7 +154,7 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
     let mut best_match: Option<MatchInfo> = None;
     let mut first_hit: Option<Hit> = None;
     let mut hits: Vec<Hit> = Vec::new();
-    let mut counted = super::super::count::FinalHitFold::default();
+    let mut counted = FinalHitFold::default();
     // The folds share an exact prefix until a recorded constraint was omitted
     // from the online stream. Materialize that prefix only on divergence.
     let mut counted_diverged = false;
@@ -414,25 +440,15 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
             used_revcomp,
         };
         if COUNT_ONLY {
-            if counted_diverged {
-                counted.push(index, hit, online_intersection.reuse.as_deref_mut());
-            } else if !accept_for_stream
-                && !ec.is_empty()
-                && last_online_block != Some((uid, block_idx))
-            {
-                online_intersection.settle();
-                if online_intersection.is_empty() {
-                    return rejected(best_match, first_hit, hits);
-                }
-                counted = super::super::count::FinalHitFold::from_online(
-                    online_intersection.initial,
-                    online_intersection.owned,
-                    last_online_block,
-                );
-                counted.push(index, hit, online_intersection.reuse.as_deref_mut());
-                counted_diverged = true;
-            }
-            if counted.rejected {
+            let missed =
+                !accept_for_stream && !ec.is_empty() && last_online_block != Some((uid, block_idx));
+            if !fold_hit(
+                index,
+                hit,
+                missed,
+                (online_intersection, last_online_block),
+                (&mut counted, &mut counted_diverged),
+            ) {
                 return rejected(best_match, first_hit, hits);
             }
         } else {
@@ -804,24 +820,16 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
                 }
                 if let Some(hit) = synthetic_hit.take() {
                     if COUNT_ONLY {
-                        if counted_diverged {
-                            counted.push(index, hit, online_intersection.reuse.as_deref_mut());
-                        } else if last_online_block != Some((hit.unitig_id, hit.block_idx))
-                            && !ec_slice(index, hit.unitig_id, hit.block_idx).is_empty()
-                        {
-                            online_intersection.settle();
-                            if online_intersection.is_empty() {
-                                return rejected(best_match, first_hit, hits);
-                            }
-                            counted = super::super::count::FinalHitFold::from_online(
-                                online_intersection.initial,
-                                online_intersection.owned,
-                                last_online_block,
-                            );
-                            counted.push(index, hit, online_intersection.reuse.as_deref_mut());
-                            counted_diverged = true;
-                        }
-                        if counted.rejected {
+                        let missed = !counted_diverged
+                            && last_online_block != Some((hit.unitig_id, hit.block_idx))
+                            && !ec_slice(index, hit.unitig_id, hit.block_idx).is_empty();
+                        if !fold_hit(
+                            index,
+                            hit,
+                            missed,
+                            (online_intersection, last_online_block),
+                            (&mut counted, &mut counted_diverged),
+                        ) {
                             return rejected(best_match, first_hit, hits);
                         }
                     } else {

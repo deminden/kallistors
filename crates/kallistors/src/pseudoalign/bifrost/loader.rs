@@ -589,9 +589,9 @@ pub(super) fn build_bifrost_index_with_positions_threaded_impl(
         (minz_positions, minz_fingerprints)
     };
     let (onlist, deferred_names) = if defer_names {
-        read_deferred_onlist(&mut reader)?
+        read_deferred_onlist(&mut reader, dlist_size)?
     } else {
-        (read_onlist_with_lengths(&mut reader)?, None)
+        (read_onlist_with_lengths(&mut reader, dlist_size)?, None)
     };
 
     Ok(BifrostIndex {
@@ -636,11 +636,12 @@ pub(super) fn build_bifrost_index_with_positions_threaded_impl(
 /// Read the transcript table, leaving the names for later when nothing needs them.
 pub(super) fn read_deferred_onlist(
     reader: &mut BufReader<File>,
+    dlist_kmers: u64,
 ) -> Result<(
     super::super::onlist::OnlistData,
     Option<super::super::onlist::TranscriptNames>,
 )> {
-    let (data, names) = super::super::onlist::read_onlist_scanned(reader)?;
+    let (data, names) = super::super::onlist::read_onlist_scanned(reader, dlist_kmers)?;
     let names = names
         .map(|(start, count)| {
             reader

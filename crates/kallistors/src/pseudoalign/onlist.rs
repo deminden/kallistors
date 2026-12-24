@@ -104,9 +104,11 @@ fn read_name<R: Read>(reader: &mut R) -> Result<String> {
         Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
     })
 }
-fn read_lengths<R: Read>(reader: &mut R) -> Result<Option<Vec<u32>>> {
+/// The stored number of targets includes the k-mers of the D-list, which have
+/// neither lengths nor names.
+fn read_lengths<R: Read>(reader: &mut R, dlist_kmers: u64) -> Result<Option<Vec<u32>>> {
     let num_trans = match read_i32_le(reader) {
-        Ok(n) => n,
+        Ok(n) => i64::from(n) - i64::try_from(dlist_kmers).unwrap_or(i64::MAX),
         Err(_) => return Ok(None),
     };
     if num_trans < 0 {
@@ -143,9 +145,10 @@ fn read_bitmap<R: Read>(reader: &mut R, count: usize) -> Result<Option<Vec<bool>
 // use the eager parser, including its encounter-order color resolution.
 pub(super) fn read_onlist_scanned<R: BufRead + Seek>(
     reader: &mut R,
+    dlist_kmers: u64,
 ) -> Result<(OnlistData, Option<(u64, usize)>)> {
     let start = reader.stream_position()?;
-    let Some(lengths) = read_lengths(reader)? else {
+    let Some(lengths) = read_lengths(reader, dlist_kmers)? else {
         return Ok((OnlistData::empty(), None));
     };
     let count = lengths.len();
@@ -166,7 +169,7 @@ pub(super) fn read_onlist_scanned<R: BufRead + Seek>(
         };
         if shade {
             reader.seek(SeekFrom::Start(start))?;
-            return read_onlist_with_lengths(reader).map(|data| (data, None));
+            return read_onlist_with_lengths(reader, dlist_kmers).map(|data| (data, None));
         }
     }
     let onlist = read_bitmap(reader, count)?;
@@ -189,12 +192,15 @@ fn split_shade_name(name: &str) -> Option<(&str, &str)> {
         .map(|idx| (&name[..idx], &name[idx + needle.len()..]))
 }
 
-pub(super) fn read_onlist<R: Read>(reader: &mut R) -> Result<Option<Vec<bool>>> {
-    read_onlist_with_lengths(reader).map(|data| data.onlist)
+pub(super) fn read_onlist<R: Read>(reader: &mut R, dlist_kmers: u64) -> Result<Option<Vec<bool>>> {
+    read_onlist_with_lengths(reader, dlist_kmers).map(|data| data.onlist)
 }
 
-pub(super) fn read_onlist_with_lengths<R: Read>(reader: &mut R) -> Result<OnlistData> {
-    let Some(lengths) = read_lengths(reader)? else {
+pub(super) fn read_onlist_with_lengths<R: Read>(
+    reader: &mut R,
+    dlist_kmers: u64,
+) -> Result<OnlistData> {
+    let Some(lengths) = read_lengths(reader, dlist_kmers)? else {
         return Ok(OnlistData::empty());
     };
     let num_trans = lengths.len();
@@ -248,6 +254,24 @@ mod tests {
     use super::*;
     use std::io::Cursor;
     #[test]
+    fn dlist_kmers_in_the_target_count_have_no_lengths_or_names() {
+        let mut bytes = 5i32.to_le_bytes().to_vec();
+        for length in [700i32, 900] {
+            bytes.extend(length.to_le_bytes());
+        }
+        for name in ["a", "b"] {
+            bytes.extend((name.len() as u64).to_le_bytes());
+            bytes.extend(name.as_bytes());
+        }
+        bytes.extend(0u64.to_le_bytes());
+        let eager = read_onlist_with_lengths(&mut Cursor::new(&bytes), 3).unwrap();
+        assert_eq!((eager.lengths, eager.names.len()), (vec![700, 900], 2));
+        let (scanned, names) = read_onlist_scanned(&mut Cursor::new(&bytes), 3).unwrap();
+        assert_eq!((scanned.lengths.len(), names.unwrap().1), (2, 2));
+        assert!(read_onlist_with_lengths(&mut Cursor::new(&bytes), 6).is_err());
+    }
+
+    #[test]
     fn deferred_names_keep_utf8_ids_and_eager_shade_encounter_order() {
         for names in [
             vec![],
@@ -268,7 +292,7 @@ mod tests {
                 bytes.extend_from_slice(name);
             }
             bytes.extend_from_slice(&0u64.to_le_bytes());
-            let eager = read_onlist_with_lengths(&mut Cursor::new(&bytes)).unwrap();
+            let eager = read_onlist_with_lengths(&mut Cursor::new(&bytes), 0).unwrap();
             let temp = tempfile::NamedTempFile::new().unwrap();
             std::fs::write(temp.path(), &bytes).unwrap();
             for mask in [None, Some(vec![]), Some(vec![true, false, true])] {
@@ -305,7 +329,7 @@ mod tests {
 
             for capacity in [7, 1024] {
                 let mut reader = BufReader::with_capacity(capacity, Cursor::new(&bytes));
-                let (scanned, deferred) = read_onlist_scanned(&mut reader).unwrap();
+                let (scanned, deferred) = read_onlist_scanned(&mut reader, 0).unwrap();
                 assert_eq!(scanned.lengths, eager.lengths);
                 assert_eq!(scanned.onlist, eager.onlist);
                 assert_eq!(scanned.shade_to_color, eager.shade_to_color);
