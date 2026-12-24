@@ -5,20 +5,17 @@ A high-performance Rust implementation of kallisto-style pseudoalignment and RNA
 Build kallisto v13-compatible indexes, quantify paired-end or single-end reads, and generate
 single-cell BUS output. Use kallistors as a command-line tool or a Rust library.
 
-In the published eight-thread benchmarks, full quantification was an estimated **8.2–17.8× faster on
-GENCODE datasets** and **2.8–3.5× faster on mature-plus-nascent RNA** than original kallisto
-0.52.0. Index construction was **9.2–10.9× faster**. Version 0.8.0 quantifies **2.2–3.7× faster**
-than 0.7.0, on which these estimates are based.
+Full quantification with eight threads is **19–25× faster** on paired-end and **35–55× faster** on
+single-end GENCODE datasets than original kallisto 0.52.0, and **3.3–4.2× faster** on
+mature-plus-nascent RNA.
 
 ## Performance
 
-The published 0.6.0 benchmarks used native release builds on the same Apple Silicon machine,
-eight requested threads, one warmup and the median of three measured runs.
-**Speedup = comparator wall time / kallistors wall time**.
+Native release builds on the same Apple Silicon machine, eight requested threads, one warmup and the
+median of three measured runs. **Speedup = comparator wall time / kallistors wall time**.
 
-GENCODE quantification results are **estimates for 0.7.0**: comparator times from the
-0.6.0 benchmarks divided by median times of a 0.7.0 candidate on the same machine. The candidate used a different fragment-sampling rule from the final code. Mature-plus-nascent,
-PBMC and index results are from 0.6.0 and were not rerun.
+kallistors is version 0.8.0 for bulk quantification and GENCODE index construction. Salmon, piscem, the
+mature-plus-nascent kallisto runs, PBMC and the mature-plus-nascent index were measured with 0.6.0.
 
 ### Full transcript quantification
 
@@ -27,19 +24,18 @@ Ranges cover the measured paired-end and single-end cases; single-end uses read 
 
 | Reference and workload | Comparator | Speedup |
 | --- | --- | ---: |
-| GENCODE v50 ALL, real bulk RNA-seq | kallisto 0.52.0 | **8.22–17.83×** |
-| Mature + nascent, TT-seq | kallisto 0.52.0 | **2.79–3.54×** |
-| GENCODE v50 ALL, real bulk RNA-seq | Salmon 2.8.0 sketch | **2.48–3.28×** |
-| GENCODE v50 ALL, real bulk RNA-seq | Salmon 2.8.0 selective alignment | **6.43–7.56×** |
-| GENCODE v50 ALL, real bulk RNA-seq | piscem 0.23.0 + piscem-infer 0.7.0 | **3.76–4.78×** |
-| Mature + nascent, TT-seq | Salmon 2.8.0 sketch | **1.00–1.37×** |
-| Mature + nascent, TT-seq | Salmon 2.8.0 selective alignment | **3.77–4.32×** |
-| Mature + nascent, TT-seq | piscem 0.23.0 + piscem-infer 0.7.0 | **1.23–1.31×** |
+| GENCODE v50 ALL, real bulk RNA-seq | kallisto 0.52.0 | **19.19–54.89×** |
+| Mature + nascent, TT-seq | kallisto 0.52.0 | **3.30–4.17×** |
+| GENCODE v50 ALL, real bulk RNA-seq | Salmon 2.8.0 sketch | **7.11–8.57×** |
+| GENCODE v50 ALL, real bulk RNA-seq | Salmon 2.8.0 selective alignment | **17.37–20.86×** |
+| GENCODE v50 ALL, real bulk RNA-seq | piscem 0.23.0 + piscem-infer 0.7.0 | **9.26–14.00×** |
+| Mature + nascent, TT-seq | Salmon 2.8.0 sketch | **1.18–1.62×** |
+| Mature + nascent, TT-seq | Salmon 2.8.0 selective alignment | **4.46–5.10×** |
+| Mature + nascent, TT-seq | piscem 0.23.0 + piscem-infer 0.7.0 | **1.45–1.55×** |
 
 The GENCODE comparison with original kallisto covers muscle, airway and fibroblast libraries;
-the Salmon/piscem ranges cover muscle and fibroblast. TT-seq single-end is effectively tied
-with Salmon sketch. Salmon selective alignment uses transcript-only references without
-genomic decoys. The piscem times include piscem-infer.
+the Salmon/piscem ranges cover muscle and fibroblast. Salmon selective alignment uses
+transcript-only references without genomic decoys. The piscem times include piscem-infer.
 
 ### Index construction
 
@@ -48,7 +44,8 @@ Times exclude downloads, reference preparation and compilation.
 
 | Reference | kallistors, seconds | kallisto 0.52.0, seconds | Speedup |
 | --- | ---: | ---: | ---: |
-| GENCODE v50 ALL | 11.12 | 121.49 | **10.92×** |
+| GENCODE v50 ALL, with lookup tables | 14.59 | 121.49 | **8.33×** |
+| GENCODE v50 ALL, `--no-tables` | 12.50 | 121.49 | **9.72×** |
 | Mature + nascent | 98.69 | 907.84 | **9.20×** |
 
 ### Single-cell processing
@@ -134,6 +131,6 @@ outside the supported surface. Long-read filtering is available for BUS workflow
 - [Rust API examples](https://github.com/deminden/kallistors/blob/main/docs/development.md#using-the-rust-library)
 - [Supported behavior and compatibility limits](https://github.com/deminden/kallistors/blob/main/docs/compatibility.md)
 - [Match-cache memory settings](https://github.com/deminden/kallistors/blob/main/docs/match-cache.md)
-- [0.7.0 release notes](https://github.com/deminden/kallistors/blob/v0.7.0/docs/releases/0.7.0.md)
+- [0.8.0 release notes](https://github.com/deminden/kallistors/blob/v0.8.0/docs/releases/0.8.0.md)
 
 Licensed under the MIT License; see the included `LICENSE` file.

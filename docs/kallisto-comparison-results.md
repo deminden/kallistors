@@ -4,6 +4,10 @@ Apple Silicon, native kallistors release build and original kallisto 0.52.0.
 
 Fresh alternating controls, one warmup and three measured runs. Quantification and single-cell pipelines: 1 and 8 requested workers. Index construction: 8 only. All completed timing observations retained, with contention in raw records.
 
+This report was measured with kallistors 0.6.0. Its quantification times do not describe the default engine
+of 0.8.0; see the [0.8.0 measurements](releases/0.8.0.md#measurements) and the
+[README tables](../README.md#comparison-with-original-kallisto).
+
 ## Published evidence
 
 This page contains only the latest completed comparison. The frozen measurement commit is

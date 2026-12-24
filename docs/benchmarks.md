@@ -18,6 +18,10 @@ provenance identified in each report:
 3. [Fulgor and Themisto mapping comparison](mapping-comparison-results.md): independent
    single-read mapping, native output differences, actual worker/parser counts and setup costs.
 
+The bulk quantification times of version 0.8.0 are in the
+[README](../README.md#comparison-with-original-kallisto) and as
+[individual runs](quantification-0.8.0-results.json). The three reports above used 0.6.0.
+
 The reports link complete numeric exports and [frozen protocols](benchmark-provenance.json).
 The recipes below explain preparation and individual runner panels; the frozen protocols and
 [mapping command record](mapping-comparison-commands.json) specify the measured configurations.

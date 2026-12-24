@@ -16,6 +16,10 @@ Paired values below are **kallistors / comparator**. Ratios are comparator wall 
 by kallistors wall time. Complete pipelines sum sequential stage wall/CPU times within each
 repetition before taking the median; pipeline peak RSS is the maximum stage peak.
 
+This report was measured with kallistors 0.6.0. Its quantification times do not describe the default engine
+of 0.8.0; see the [0.8.0 measurements](releases/0.8.0.md#measurements) and the
+[README tables](../README.md#comparison-with-original-kallisto).
+
 ## Full quantification
 
 GENCODE v50 ALL supplies the muscle, fibroblast and independent simulation reference.
