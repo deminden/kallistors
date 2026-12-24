@@ -90,7 +90,10 @@ fn abundant_nodes_use_node_keys_after_hash_table_reordering() {
     // The graph's hash-table serialization has the opposite order to
     // the node records, each of which supplies its own EC and head k-mer.
     let mut kmers = vec![second.to_vec(), first.to_vec()];
-    let mut map = HashMap::from([(canonical(second), base), (canonical(first), base + 1)]);
+    let mut map: HashMap<_, _, KmerHash> =
+        [(canonical(second), base), (canonical(first), base + 1)]
+            .into_iter()
+            .collect();
     associate_abundant_node(&mut kmers, &mut map, base, base, first).unwrap();
     associate_abundant_node(&mut kmers, &mut map, base, base + 1, second).unwrap();
     assert_eq!(kmers, [first.to_vec(), second.to_vec()]);
@@ -100,7 +103,10 @@ fn abundant_nodes_use_node_keys_after_hash_table_reordering() {
         .iter()
         .map(|seq| encode_kmer_pair(*seq).unwrap().0 << 2)
         .collect();
-    let mut word_map = HashMap::from([(canonical(second), base), (canonical(first), base + 1)]);
+    let mut word_map: HashMap<_, _, KmerHash> =
+        [(canonical(second), base), (canonical(first), base + 1)]
+            .into_iter()
+            .collect();
     associate_abundant_word(&mut words, &mut word_map, base, base, first).unwrap();
     associate_abundant_word(&mut words, &mut word_map, base, base + 1, second).unwrap();
     assert_eq!(
@@ -139,7 +145,7 @@ fn abundant_nodes_use_node_keys_after_hash_table_reordering() {
         .map(|seq| encode_kmer_pair(seq).unwrap().0 << 2)
         .collect();
     h_words.reverse();
-    let mut h_map = HashMap::from([(canonical(first), base + 3)]);
+    let mut h_map: HashMap<_, _, KmerHash> = [(canonical(first), base + 3)].into_iter().collect();
     associate_abundant_word(&mut h_words, &mut h_map, base + 2, base + 2, first).unwrap();
     associate_abundant_word(&mut h_words, &mut h_map, base + 2, base + 3, first).unwrap();
     assert_eq!(h_map[&canonical(first)], base + 3);

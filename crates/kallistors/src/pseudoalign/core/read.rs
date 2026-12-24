@@ -80,6 +80,7 @@ pub(crate) fn ec_for_read_bifrost(
     dbg: Option<&mut ReadDebugState>,
     options: PseudoalignOptions,
 ) -> Option<ReadEc> {
+    index.assert_plain_lists();
     if seq.len() < index.k {
         if let Some(state) = dbg {
             state.saw_valid_kmer = false;

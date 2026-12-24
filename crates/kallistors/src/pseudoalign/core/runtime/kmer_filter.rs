@@ -23,7 +23,9 @@ fn worth_building(kmers: usize) -> bool {
 
 #[derive(Clone, Copy, Default)]
 #[repr(C, align(64))]
-struct Block([u64; 8]);
+pub(crate) struct Block([u64; 8]);
+// SAFETY: eight u64.
+unsafe impl crate::util::memory::Plain for Block {}
 
 /// Partitions of the filter written by one thread each during the build;
 /// each is a contiguous slice small enough to stay in L2.
@@ -98,7 +100,7 @@ impl KmerFilter {
         let per_partition = (windows * BITS_PER_KEY).div_ceil(512 * PARTITIONS).max(1);
         let blocks = per_partition * PARTITIONS;
         let mut filter = Self {
-            blocks: vec![Block::default(); blocks].into_boxed_slice(),
+            blocks: crate::util::memory::zeroed(blocks).into_boxed_slice(),
             per_partition,
             k,
         };
@@ -204,6 +206,20 @@ impl KmerFilter {
         Some(filter)
     }
 
+    /// The filter's memory and its blocks per partition.
+    pub(crate) fn parts(&self) -> (&[Block], usize) {
+        (&self.blocks, self.per_partition)
+    }
+
+    /// Put `parts` back together; `None` if their sizes disagree.
+    pub(crate) fn from_parts(blocks: Vec<Block>, per_partition: usize, k: usize) -> Option<Self> {
+        (blocks.len() == per_partition.checked_mul(PARTITIONS)?).then(|| Self {
+            blocks: blocks.into_boxed_slice(),
+            per_partition,
+            k,
+        })
+    }
+
     #[inline(always)]
     fn partition(&self, canonical: u64) -> usize {
         partition_of(hashes(canonical).0)
@@ -218,7 +234,85 @@ impl KmerFilter {
     #[inline(always)]
     pub(crate) fn may_contain(&self, canonical: u64) -> bool {
         let (h, g) = hashes(canonical);
-        let block = self.block(h);
+        Self::may_hold(self.block(h), g)
+    }
+
+    /// The first position from `start` on whose k-mer the filter does not
+    /// rule out, or whose last base is not one. `codes` are the k-mer before
+    /// `start`, and `end` is returned if there is no such position before it.
+    pub(crate) fn skip_absent(
+        &self,
+        seq: &[u8],
+        codes: (u64, u64),
+        start: usize,
+        mut end: usize,
+    ) -> usize {
+        /// Blocks requested ahead of the one that is read.
+        const AHEAD: usize = 12;
+        const RING: usize = (AHEAD + 1).next_power_of_two();
+        let top = 2 * (self.k - 1);
+        let mask = u64::MAX >> (62 - top);
+        let (mut forward, mut reverse) = codes;
+        let mut ring = [(0usize, 0u64); RING];
+        let mut next = start;
+        for at in start.. {
+            while next < end && next <= at + AHEAD {
+                let code = crate::dna::BASE_CODES[seq[next + self.k - 1] as usize];
+                if code == crate::dna::INVALID_BASE_CODE {
+                    end = next;
+                    break;
+                }
+                let code = u64::from(code);
+                forward = ((forward << 2) | code) & mask;
+                reverse = (reverse >> 2) | ((3 - code) << top);
+                let (h, g) = hashes(forward.min(reverse));
+                let slot = filter_slot(h, self.per_partition);
+                crate::util::prefetch(&self.blocks[slot]);
+                ring[next % RING] = (slot, g);
+                next += 1;
+            }
+            if at >= end {
+                break;
+            }
+            let (slot, g) = ring[at % RING];
+            if Self::may_hold(&self.blocks[slot], g) {
+                return at;
+            }
+        }
+        end
+    }
+
+    /// Request the blocks of the k-mers from `start` on, up to the first with
+    /// an unknown base, and write them to `kmers`; returns how many.
+    /// `codes` are the k-mer before `start` and then the last one requested.
+    #[inline]
+    pub(crate) fn request(
+        &self,
+        seq: &[u8],
+        codes: &mut (u64, u64),
+        start: usize,
+        kmers: &mut [u64],
+    ) -> usize {
+        let top = 2 * (self.k - 1);
+        let bases = seq.get(start + self.k - 1..).unwrap_or(&[]);
+        let mut count = 0;
+        for (kmer, &base) in kmers.iter_mut().zip(bases) {
+            let code = crate::dna::BASE_CODES[base as usize];
+            if code == crate::dna::INVALID_BASE_CODE {
+                break;
+            }
+            let code = u64::from(code);
+            codes.0 = ((codes.0 << 2) | code) & (u64::MAX >> (62 - top));
+            codes.1 = (codes.1 >> 2) | ((3 - code) << top);
+            *kmer = codes.0.min(codes.1);
+            crate::util::prefetch(self.block(hashes(*kmer).0));
+            count += 1;
+        }
+        count
+    }
+
+    #[inline(always)]
+    fn may_hold(block: &Block, g: u64) -> bool {
         let mut all = true;
         for probe in 0..PROBES {
             let bit = (g >> (9 * probe)) & 511;
@@ -250,6 +344,34 @@ mod tests {
                 b"ACGT"[(*state >> 32) as usize % 4]
             })
             .collect()
+    }
+
+    #[test]
+    fn skipping_stops_where_testing_every_kmer_would() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        for k in [21, 31, 32] {
+            let unitigs: Vec<Vec<u8>> = (0..40).map(|_| random_bases(&mut state, 90)).collect();
+            let encoded = crate::pseudoalign::bifrost::encoded_unitigs_for_test(&unitigs, &[], 15);
+            let filter = KmerFilter::build_from(&encoded, &[], k, 2).expect("filter");
+            for unitig in &unitigs {
+                let mut read = random_bases(&mut state, 70);
+                read.extend_from_slice(&unitig[..60]);
+                for bad in [None, Some(40), Some(75)] {
+                    if let Some(at) = bad {
+                        read[at] = b'N';
+                    }
+                    let codes = crate::dna::encode_kmer_pair(&read[..k]).unwrap();
+                    for end in [1, 2, 8, 9, 30, read.len() - k + 1] {
+                        let stop = (1..end).find(|&at| {
+                            crate::dna::encode_kmer_pair(&read[at..at + k])
+                                .is_none_or(|(a, b)| filter.may_contain(a.min(b)))
+                        });
+                        let found = filter.skip_absent(&read, codes, 1, end);
+                        assert_eq!(found, stop.unwrap_or(end));
+                    }
+                }
+            }
+        }
     }
 
     #[test]

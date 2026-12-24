@@ -188,6 +188,15 @@ impl OwnedEcBlocks {
     pub(crate) fn is_empty(&self) -> bool {
         self.len == 0
     }
+    /// Request the directory entry of a row.
+    #[inline]
+    pub(super) fn prefetch_row(&self, index: usize) {
+        match &self.rows {
+            Directory::Small { words, .. } => words.get(index).map(crate::util::prefetch),
+            Directory::Compact(rows) => rows.get(index).map(crate::util::prefetch),
+            Directory::Wide(rows) => rows.get(index).map(crate::util::prefetch),
+        };
+    }
     #[inline(always)]
     pub(crate) fn get(&self, index: usize) -> Option<&[EcBlock]> {
         let span = self.rows.get(index)?;

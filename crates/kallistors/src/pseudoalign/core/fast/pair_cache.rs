@@ -1,5 +1,6 @@
 //! Exact immutable annotation-pair results owned by one mapping invocation.
 use super::BifrostIndex;
+use super::seen::{Reuse, SeenReads};
 
 const MINIMUM: usize = 128;
 const MAX_OWNED: usize = 4096;
@@ -16,6 +17,7 @@ pub(super) struct Key {
 impl Key {
     pub(super) fn eligible(a: &[u32], b: &[u32]) -> Option<Self> {
         if a.len().min(b.len()) < MINIMUM
+            || super::super::super::packed::is_packed(a)
             || std::ptr::eq(a, b)
             || a[0] > *b.last()?
             || b[0] > *a.last()?
@@ -182,6 +184,7 @@ pub(crate) struct ScopedEcPairs<'index> {
     index: &'index BifrostIndex,
     data: Option<Box<PairData>>,
     in_batch: bool,
+    reuse: Option<Reuse>,
 }
 impl<'index> ScopedEcPairs<'index> {
     pub(crate) fn new(index: &'index BifrostIndex, workers: usize) -> Self {
@@ -189,8 +192,26 @@ impl<'index> ScopedEcPairs<'index> {
             index,
             data: Plan::for_workers(workers).map(|p| Box::new(PairData::new(p))),
             in_batch: false,
+            reuse: None,
         }
     }
+
+    /// Take the answers of repeated reads from `seen`, which must have been
+    /// made for this mapping run.
+    pub(crate) fn with_seen_reads(
+        mut self,
+        seen: Option<&std::sync::Arc<SeenReads>>,
+        workers: usize,
+    ) -> Self {
+        self.reuse = seen.map(|seen| Reuse::new(std::sync::Arc::clone(seen), workers));
+        self
+    }
+
+    /// Lend the tables of repeated reads to a batch; return them afterwards.
+    pub(crate) fn reuse(&mut self) -> &mut Option<Reuse> {
+        &mut self.reuse
+    }
+
     pub(super) fn enter(&mut self, index: &BifrostIndex, slot: &mut Option<Box<PairData>>) -> bool {
         // An unexpected owner always retains uncached computation. Never
         // reinterpret/dereference stored integer addresses as references.
@@ -220,6 +241,8 @@ mod tests {
             initial: Some(a),
             owned: &mut expected_owned,
             pairs: None,
+            reuse: None,
+            pending: None,
         };
         expected.intersect_original(b);
         let wanted = expected.to_vec();
@@ -230,6 +253,8 @@ mod tests {
                 initial: Some(a),
                 owned: &mut actual_owned,
                 pairs: Some(cache),
+                reuse: None,
+                pending: None,
             };
             actual.intersect(b);
             assert_eq!(&*actual, wanted.as_slice());

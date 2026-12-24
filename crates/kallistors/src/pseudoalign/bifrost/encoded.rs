@@ -8,13 +8,26 @@ pub(super) enum SequenceMetadata {
     // Other entries contain a 31-bit word offset and the original 32-bit length.
     InlineShort(Vec<u64>),
     Wide(Vec<(usize, usize)>),
+    /// `InlineShort` entries of the first nodes, beside their EC blocks.
+    Nodes(std::sync::Arc<Vec<Node>>, usize),
 }
 
 impl SequenceMetadata {
+    /// The entry of a sequence, if entries can be inline.
+    #[inline]
+    fn inline(&self, index: usize) -> Option<&u64> {
+        match self {
+            Self::InlineShort(values) => values.get(index),
+            Self::Nodes(nodes, count) if index < *count => nodes.get(index).map(|n| &n.bases),
+            _ => None,
+        }
+    }
+
     pub(super) fn retire(self) {
         match self {
             Self::Compact(v) | Self::InlineShort(v) => crate::index::scratch_pages::retire(v),
             Self::Wide(v) => crate::index::scratch_pages::retire(v),
+            Self::Nodes(..) => {}
         }
     }
 
@@ -44,8 +57,8 @@ impl SequenceMetadata {
                 .map(|&entry| (entry as u32 as usize, (entry >> 32) as usize)),
             // Inline words have no offset in the packed sequence arena.
             // EncodedBaseStore handles their sequence view and length directly.
-            Self::InlineShort(values) => {
-                let &entry = values.get(index)?;
+            Self::InlineShort(_) | Self::Nodes(..) => {
+                let &entry = self.inline(index)?;
                 (entry & 1 == 0).then_some((
                     ((entry >> 1) & 0x7fff_ffff) as usize,
                     (entry >> 32) as usize,
@@ -59,6 +72,7 @@ impl SequenceMetadata {
         match self {
             Self::Compact(v) | Self::InlineShort(v) => v.len(),
             Self::Wide(v) => v.len(),
+            Self::Nodes(_, count) => *count,
         }
     }
     pub(super) fn is_empty(&self) -> bool {
@@ -332,13 +346,13 @@ impl EncodedBaseStore {
         self.metadata.len()
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn sequence(&self, id: usize) -> Option<EncodedSequence<'_>> {
-        if let SequenceMetadata::InlineShort(records) = &self.metadata
-            && *records.get(id)? & 1 != 0
+        if let Some(entry) = self.metadata.inline(id)
+            && entry & 1 != 0
         {
             return Some(EncodedSequence {
-                words: &records[id..id + 1],
+                words: std::slice::from_ref(entry),
                 len: 31,
             });
         }
@@ -429,17 +443,22 @@ impl EncodedBaseStore {
 
     #[inline]
     pub(crate) fn len(&self, seq_idx: usize) -> Option<usize> {
-        if let SequenceMetadata::InlineShort(records) = &self.metadata
-            && *records.get(seq_idx)? & 1 != 0
+        if self
+            .metadata
+            .inline(seq_idx)
+            .is_some_and(|entry| entry & 1 != 0)
         {
             return Some(31);
         }
         self.metadata.get(seq_idx).map(|(_, len)| len)
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn encode_kmer_at(&self, seq_idx: usize, start: usize, k: usize) -> Option<u64> {
-        if matches!(&self.metadata, SequenceMetadata::InlineShort(_)) {
+        if matches!(
+            &self.metadata,
+            SequenceMetadata::InlineShort(_) | SequenceMetadata::Nodes(..)
+        ) {
             return self.sequence(seq_idx)?.kmer_at(start, k);
         }
         if k > 32 {

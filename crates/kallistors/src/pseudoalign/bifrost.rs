@@ -21,6 +21,8 @@ mod encoded;
 mod large_one_pass;
 mod loader;
 mod loader_probe;
+mod tables;
+pub use tables::{fast_tables_path, load_with_fast_tables, write_fast_tables};
 
 use buckets::{
     UnitigBlockState, advance_unitig_state, build_kmer_pos_index, populate_kmer_minimizer_counts,
@@ -32,7 +34,9 @@ use decoding::append_compressed_words;
 use decoding::{append_buffered_compressed, decode_compressed_sequence, decode_kmer};
 #[cfg(test)]
 use ec_storage::FlatEcBlocks;
-use ec_storage::{FlatEcIndex, MinzOffsets, MinzPositionIndex, SelectiveFallbackKmerIndex};
+use ec_storage::{
+    BlockStrands, FlatEcIndex, MinzOffsets, MinzPositionIndex, Node, SelectiveFallbackKmerIndex,
+};
 #[cfg(test)]
 use encoded::EncodedSequence;
 use encoded::{EncodedBaseStore, SequenceMetadata};
@@ -67,6 +71,29 @@ use super::io::{read_i32_le, read_u32_le, read_u64_le};
 use super::{KmerEcIndex, read_onlist_with_lengths};
 
 pub type KmerPosIndex = HashMap<u64, Vec<(usize, usize, bool)>>;
+
+/// Hash for packed k-mers. Read mapping probes these tables once or more per
+/// k-mer, and their keys come from the index, so a keyed hash buys nothing.
+#[derive(Clone, Default)]
+pub struct KmerHasher(u64);
+impl std::hash::Hasher for KmerHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.write_u64(self.0 ^ u64::from(byte));
+        }
+    }
+    #[inline]
+    fn write_u64(&mut self, value: u64) {
+        // The table takes its slot from the low bits and its tag from the top.
+        let mixed = (value ^ (value >> 32)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        self.0 = mixed ^ (mixed >> 32);
+    }
+}
+pub type KmerHash = std::hash::BuildHasherDefault<KmerHasher>;
 
 const LOAD_BATCH_POSITIONS: usize = 1 << 20;
 const LOAD_MIN_PAR_CHUNK: usize = 1 << 14;
@@ -110,8 +137,8 @@ pub struct BifrostIndex {
     pub unitigs: Vec<Vec<u8>>,
     pub km_unitigs: Vec<Vec<u8>>,
     pub h_kmers: Vec<Vec<u8>>,
-    pub h_kmer_map: Option<HashMap<u64, usize>>,
-    pub dlist: Option<HashSet<u64>>,
+    pub h_kmer_map: Option<HashMap<u64, usize, KmerHash>>,
+    pub dlist: Option<HashSet<u64, KmerHash>>,
     pub(crate) encoded_unitigs: EncodedUnitigs,
     /// Graph k-mer membership filter, built during loading when enabled.
     pub(crate) kmer_filter: Option<std::sync::Arc<super::core::KmerFilter>>,
@@ -125,6 +152,8 @@ pub struct BifrostIndex {
     pub mphf: BooPhf,
     pub(crate) selective_fallback_kmers: SelectiveFallbackKmerIndex,
     pub onlist: Option<Vec<bool>>,
+    /// `onlist` admits every transcript, established by `prepare_read_mapping`.
+    pub(crate) onlist_full: bool,
     pub transcript_lengths: Vec<u32>,
     pub transcript_names: Vec<String>,
     deferred_names: Option<super::onlist::TranscriptNames>,
@@ -134,6 +163,87 @@ pub struct BifrostIndex {
 }
 
 impl BifrostIndex {
+    /// Request a minimizer's position descriptor and fingerprint.
+    #[inline]
+    pub(crate) fn prefetch_minimizer(&self, bucket: usize) {
+        if let Some(entry) = self
+            .minz_positions
+            .inline
+            .as_ref()
+            .and_then(|e| e.get(bucket))
+        {
+            crate::util::prefetch(entry);
+        }
+    }
+
+    /// For callers that look at single transcripts of a list.
+    #[inline]
+    pub(crate) fn assert_plain_lists(&self) {
+        assert!(
+            !self.flat_ec.blocks_in_nodes(),
+            "this index was loaded for batched counting only"
+        );
+    }
+
+    /// Request the fingerprint of a minimizer bucket.
+    #[inline]
+    pub(crate) fn prefetch_fingerprint(&self, bucket: usize) {
+        if let Some(fingerprint) = self.minz_fingerprints.get(bucket) {
+            crate::util::prefetch(fingerprint);
+        }
+    }
+
+    /// Request the records that locate a unitig's bases and EC blocks.
+    #[inline]
+    pub(crate) fn prefetch_unitig(&self, unitig_id: usize) {
+        if let encoded::SequenceMetadata::Nodes(nodes, _) =
+            &self.encoded_unitigs.unitig_bases.metadata
+        {
+            if let Some(node) = nodes.get(unitig_id) {
+                crate::util::prefetch(node);
+            }
+            if self.flat_ec.blocks_in_nodes() {
+                return;
+            }
+        }
+        if let encoded::SequenceMetadata::Compact(records)
+        | encoded::SequenceMetadata::InlineShort(records) =
+            &self.encoded_unitigs.unitig_bases.metadata
+            && let Some(record) = records.get(unitig_id)
+        {
+            crate::util::prefetch(record);
+        }
+        self.flat_ec.prefetch_offsets(unitig_id);
+    }
+
+    /// Request what checking a k-mer against each of these positions reads
+    /// first, or, with `bases`, reads next.
+    #[inline]
+    pub(crate) fn prefetch_candidates(&self, positions: &[u64], bases: bool) {
+        for &position in positions {
+            let (uid, relative, km) = crate::index::bifrost::decode_pos_id(position);
+            if km || (position >> 32) as u32 == u32::MAX {
+                continue;
+            }
+            if bases {
+                self.prefetch_bases(uid as usize, relative as usize);
+            } else {
+                self.prefetch_unitig(uid as usize);
+            }
+        }
+    }
+
+    /// Request the bases of the k-mer at `position` of a unitig.
+    #[inline]
+    pub(crate) fn prefetch_bases(&self, unitig_id: usize, position: usize) {
+        let bases = &self.encoded_unitigs.unitig_bases;
+        if let Some((offset, _)) = bases.metadata.get(unitig_id)
+            && let Some(word) = bases.values.get(offset + position / 32)
+        {
+            crate::util::prefetch(word);
+        }
+    }
+
     #[doc(hidden)]
     pub fn take_transcript_names(&mut self) -> super::onlist::TranscriptNames {
         self.deferred_names.take().unwrap_or_else(|| {
@@ -217,7 +327,7 @@ pub fn build_bifrost_index(path: &Path) -> Result<BifrostIndex> {
 
 fn associate_abundant_node(
     kmers: &mut [Vec<u8>],
-    map: &mut HashMap<u64, usize>,
+    map: &mut HashMap<u64, usize, KmerHash>,
     base: usize,
     node_row: usize,
     node_kmer: &[u8],
@@ -238,7 +348,7 @@ fn associate_abundant_node(
 
 fn associate_abundant_word(
     words: &mut [u64],
-    map: &mut HashMap<u64, usize>,
+    map: &mut HashMap<u64, usize, KmerHash>,
     base: usize,
     node_row: usize,
     node_kmer: &[u8],

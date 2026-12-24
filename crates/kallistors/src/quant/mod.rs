@@ -1,11 +1,13 @@
 //! Quantification routines (EM over ECs with optional sequence bias).
 
 mod bootstrap;
+mod fast;
 mod input;
 mod models;
 mod work;
 
 pub use bootstrap::{bootstrap_quantify, bootstrap_quantify_threaded};
+pub use fast::em_quantify_fast;
 pub use input::{load_ec_counts, load_transcript_sequences};
 use models::{
     calc_eff_lens, empirical_frag_lens_by_transcript, mean_frag_lens_by_transcript,
@@ -35,7 +37,7 @@ mod components;
 use compact_ids::CompactTranscriptIds;
 mod output;
 pub use output::{
-    H5QuantOutput, RunInfo, write_abundance_h5, write_abundance_tsv,
+    H5QuantOutput, H5Template, RunInfo, write_abundance_h5, write_abundance_tsv,
     write_abundance_tsv_from_parts, write_abundance_tsv_from_parts_threaded,
 };
 

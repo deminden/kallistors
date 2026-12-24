@@ -26,12 +26,88 @@ pub struct H5QuantOutput<'a> {
 }
 
 pub fn write_abundance_h5(path: &Path, output: H5QuantOutput<'_>) -> Result<()> {
+    fs::write(path, build_h5(output, true)?)?;
+    Ok(())
+}
+
+/// An abundance file without the results of the EM, which can be prepared while
+/// the EM runs. Counts and effective lengths are stored uncompressed, so that
+/// they only have to be copied to their places.
+pub struct H5Template {
+    bytes: Vec<u8>,
+    est_counts: usize,
+    eff_lengths: usize,
+    targets: usize,
+}
+
+impl H5Template {
+    /// Prepare the file for `output`, whose `result` is not used. `None` if the
+    /// places of the results cannot be told for certain.
+    pub fn new(output: H5QuantOutput<'_>) -> Result<Option<Self>> {
+        let targets = output.target_lengths.len();
+        // Values that no other part of the file contains.
+        let marks = |tag: u64| -> Vec<f64> {
+            (0..targets as u64)
+                .map(|i| f64::from_bits(tag | i))
+                .collect()
+        };
+        let placeholder = QuantResult {
+            est_counts: marks(0x3ad1_7e5c << 32),
+            tpm: Vec::new(),
+            eff_lengths: marks(0x3bd2_8f6d << 32),
+            post_bias: None,
+        };
+        let result = &placeholder;
+        let bytes = build_h5(H5QuantOutput { result, ..output }, false)?;
+        let find = |marks: &[f64]| -> Option<usize> {
+            let marks: Vec<u8> = marks.iter().flat_map(|mark| mark.to_le_bytes()).collect();
+            let mut found = memchr::memmem::find_iter(&bytes, marks.get(..8)?);
+            let at = found.next()?;
+            (found.next().is_none() && bytes[at..].starts_with(&marks)).then_some(at)
+        };
+        let places = find(&placeholder.est_counts).zip(find(&placeholder.eff_lengths));
+        Ok(places.map(|(est_counts, eff_lengths)| Self {
+            bytes,
+            est_counts,
+            eff_lengths,
+            targets,
+        }))
+    }
+
+    pub fn write(mut self, path: &Path, result: &QuantResult) -> Result<()> {
+        for (at, values) in [
+            (self.est_counts, &result.est_counts),
+            (self.eff_lengths, &result.eff_lengths),
+        ] {
+            if values.len() != self.targets {
+                return Err(Error::InvalidFormat("HDF5 output: result size".into()));
+            }
+            for (place, value) in self.bytes[at..]
+                .as_chunks_mut::<8>()
+                .0
+                .iter_mut()
+                .zip(values)
+            {
+                *place = value.to_le_bytes();
+            }
+        }
+        fs::write(path, self.bytes)?;
+        Ok(())
+    }
+}
+
+fn build_h5(output: H5QuantOutput<'_>, compress: bool) -> Result<Vec<u8>> {
     // Dataset names, shapes and signed integer widths are the kallisto file
     // contract. Reject out-of-range counters rather than silently narrowing them.
     let mut file = FileBuilder::new();
     let mut aux = file.create_group("aux");
 
-    write_h5_f64(file.create_dataset("est_counts"), &output.result.est_counts);
+    let write_result = if compress {
+        write_h5_f64
+    } else {
+        write_h5_raw_f64
+    };
+    write_result(file.create_dataset("est_counts"), &output.result.est_counts);
     write_h5_i32(
         aux.create_dataset("num_bootstrap"),
         &[
@@ -78,7 +154,7 @@ pub fn write_abundance_h5(path: &Path, output: H5QuantOutput<'_>) -> Result<()> 
     write_h5_string_vec(aux.create_dataset("call"), &[output.call]);
     write_h5_string_vec(aux.create_dataset("start_time"), &[output.start_time]);
     write_h5_string_vec(aux.create_dataset("ids"), output.target_names);
-    write_h5_f64(
+    write_result(
         aux.create_dataset("eff_lengths"),
         &output.result.eff_lengths,
     );
@@ -96,9 +172,13 @@ pub fn write_abundance_h5(path: &Path, output: H5QuantOutput<'_>) -> Result<()> 
         file.add_group(bootstrap.finish());
     }
 
-    let bytes = file.finish().map_err(h5_error)?;
-    fs::write(path, bytes)?;
-    Ok(())
+    file.finish().map_err(h5_error)
+}
+
+fn write_h5_raw_f64(dataset: &mut DatasetBuilder, values: &[f64]) {
+    dataset
+        .with_f64_data(values)
+        .with_shape(&[values.len() as u64]);
 }
 
 fn write_h5_f64(dataset: &mut DatasetBuilder, values: &[f64]) {

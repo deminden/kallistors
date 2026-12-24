@@ -177,7 +177,7 @@ fn span_as_usize(span: PackedSpan) -> Range<usize> {
 
 pub enum FastqInput {
     Gzip(Box<BufReader<flate2::bufread::MultiGzDecoder<BufReader<File>>>>),
-    /// Gzip members with recorded sizes, inflated on several threads.
+    /// Many small gzip members, inflated on several threads.
     ParallelGzip(Box<parallel_gz::ParallelGzReader>),
     Plain(BufReader<File>),
     Stdin(BufReader<Stdin>),
@@ -234,6 +234,15 @@ impl BufRead for FastqInput {
 
 /// Open a FASTQ reader from a plain or gzip-compressed file.
 pub fn open_fastq_reader(path: &Path) -> Result<FastqReader<FastqInput>> {
+    open_fastq_reader_with(path, None)
+}
+
+/// `open_fastq_reader` with this number of threads for a gzip file of many small
+/// members, and with a thread of its own for one that is decoded in order.
+pub fn open_fastq_reader_with(
+    path: &Path,
+    decoders: Option<usize>,
+) -> Result<FastqReader<FastqInput>> {
     if path == Path::new("-") {
         return Ok(FastqReader::new(FastqInput::Stdin(
             BufReader::with_capacity(FASTQ_IO_BUFFER_BYTES, std::io::stdin()),
@@ -242,12 +251,24 @@ pub fn open_fastq_reader(path: &Path) -> Result<FastqReader<FastqInput>> {
     let file = File::open(path).map_err(|_| Error::MissingFile(path.to_path_buf()))?;
     let reader = if path.extension().and_then(|s| s.to_str()) == Some("gz") {
         let mut file = BufReader::with_capacity(FASTQ_IO_BUFFER_BYTES, file);
-        if parallel_gz::has_sized_members(&mut file)?
-            && std::env::var_os("KALLISTORS_SEQUENTIAL_GZIP").is_none()
-        {
-            return Ok(FastqReader::new(FastqInput::ParallelGzip(Box::new(
-                parallel_gz::ParallelGzReader::new(file),
-            ))));
+        if std::env::var_os("KALLISTORS_SEQUENTIAL_GZIP").is_none() {
+            let workers = decoders.unwrap_or(parallel_gz::WORKERS).max(1);
+            let parallel =
+                |reader| Ok(FastqReader::new(FastqInput::ParallelGzip(Box::new(reader))));
+            if parallel_gz::has_sized_members(&mut file)? {
+                return parallel(parallel_gz::ParallelGzReader::new(file, workers));
+            }
+            if let Some(header) = parallel_gz::repeated_header(File::open(path)?)? {
+                return parallel(parallel_gz::ParallelGzReader::with_repeated_header(
+                    path.to_path_buf(),
+                    File::open(path)?,
+                    header,
+                    workers,
+                ));
+            }
+            if decoders.is_some() {
+                return parallel(parallel_gz::ParallelGzReader::in_order(file));
+            }
         }
         // Consume our compressed buffer directly; the Read adapter would add
         // another buffer and copy between it and this one.

@@ -1,28 +1,42 @@
 //! The final all-hit EC fold for counting after placement sampling has finished.
 
 use super::super::{BifrostIndex, Hit};
+use super::fast::Reuse;
 use super::runtime::ec_slice;
 
 #[derive(Default)]
-pub(super) struct FinalHitFold {
-    pub(super) ec: Vec<u32>,
+pub(super) struct FinalHitFold<'index> {
+    /// The intersection while it is a list that outlives the read, else `owned`.
+    pub(super) list: Option<&'index [u32]>,
+    pub(super) owned: Vec<u32>,
     pub(super) rejected: bool,
     found_nonempty: bool,
     last: Option<(usize, usize)>,
 }
 
-impl FinalHitFold {
-    pub(super) fn from_online(ec: &[u32], last: Option<(usize, usize)>) -> Self {
+impl<'index> FinalHitFold<'index> {
+    /// Go on from `list`, or from the values in `owned` if there is none.
+    pub(super) fn from_online(
+        list: Option<&'index [u32]>,
+        owned: &[u32],
+        last: Option<(usize, usize)>,
+    ) -> Self {
         Self {
-            ec: ec.to_vec(),
+            found_nonempty: !list.unwrap_or(owned).is_empty(),
+            owned: list.map_or_else(|| owned.to_vec(), |_| Vec::new()),
+            list,
             rejected: false,
-            found_nonempty: !ec.is_empty(),
             last,
         }
     }
 
     #[inline(always)]
-    pub(super) fn push(&mut self, index: &BifrostIndex, hit: Hit) {
+    pub(super) fn push(
+        &mut self,
+        index: &'index BifrostIndex,
+        hit: Hit,
+        reuse: Option<&mut Reuse>,
+    ) {
         // Empty annotations contribute no constraint; an empty intersection of
         // nonempty annotations is terminal and must never restart the fold.
         if self.rejected {
@@ -32,7 +46,7 @@ impl FinalHitFold {
         let ec = ec_slice(index, hit.unitig_id, hit.block_idx);
         if !self.found_nonempty {
             if !ec.is_empty() {
-                self.ec.extend_from_slice(ec);
+                self.list = Some(ec);
                 self.last = Some(key);
                 self.found_nonempty = true;
             }
@@ -41,8 +55,15 @@ impl FinalHitFold {
         if self.last == Some(key) || ec.is_empty() {
             return;
         }
-        super::super::ec::intersect_sorted_in_place(&mut self.ec, ec);
-        self.rejected = self.ec.is_empty();
+        match (self.list, reuse) {
+            (Some(list), Some(reuse)) => self.list = reuse.intersect(list, ec, &mut self.owned),
+            (Some(list), None) => {
+                super::super::ec::intersect_sorted(list, ec, &mut self.owned);
+                self.list = None;
+            }
+            (None, _) => super::super::ec::intersect_sorted_in_place(&mut self.owned, ec),
+        }
+        self.rejected = self.list.unwrap_or(&self.owned).is_empty();
         self.last = Some(key);
     }
 }

@@ -5,7 +5,7 @@ mod budget;
 mod kmer_filter;
 mod match_cache;
 mod minimizer_cache;
-pub(crate) use kmer_filter::KmerFilter;
+pub(crate) use kmer_filter::{Block as FilterBlock, KmerFilter};
 
 use block_cache::{BlockLookupCache, BlockLookupCacheEntry};
 use budget::MATCH_CACHE_DEFAULT_ENTRIES;
@@ -191,6 +191,9 @@ pub(crate) fn block_index_for_position_fast(
     unitig_id: usize,
     pos: usize,
 ) -> Option<usize> {
+    if index.flat_ec.blocks_in_nodes() {
+        return index.flat_ec.block_index_for_position(unitig_id, pos);
+    }
     if let Some(cached) = BLOCK_LOOKUP_CACHE.with(|tl| tl.borrow().get(unitig_id, pos)) {
         return Some(cached);
     }
@@ -221,13 +224,24 @@ pub(crate) fn fast_path_enabled(
     dbg: bool,
     options: PseudoalignOptions,
 ) -> bool {
+    !index.use_shade && fast_path_allowed(dbg, options)
+}
+/// Whether counting with these options only uses the compact scanner's
+/// batches, which can handle packed lists.
+pub(crate) fn packed_lists_allowed(options: PseudoalignOptions) -> bool {
+    !options.bias
+        && !crate::pseudoalign::reset_all_caches_per_read()
+        && !options.investigation.any_enabled()
+        && fast_path_allowed(false, options)
+}
+/// As above, before the index is known.
+pub(crate) fn fast_path_allowed(dbg: bool, options: PseudoalignOptions) -> bool {
     // This gate is the semantic contract of the compact scanner. Options needing
     // different hit collection or folding must use the general scanner.
     if env_flag(&DISABLE_FAST_PATH, "KALLISTORS_DISABLE_FAST_PATH") {
         return false;
     }
     (!dbg || options.investigation.trace_fast_path)
-        && !index.use_shade
         && !options.do_union
         && !options.dfk_onlist
         && !options.no_jump
@@ -241,14 +255,34 @@ pub(crate) fn fast_path_enabled(
 }
 
 #[inline]
+fn mphf_cache_slot(min_bytes: &[u8; 8]) -> usize {
+    // Canonical minimizers are left-aligned, so their low padding bits carry no entropy.
+    let word = u64::from_le_bytes(*min_bytes);
+    (word.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 53) as usize
+}
+
+/// Keep what the hash function gave for a minimizer until its read is mapped.
+#[inline]
+pub(crate) fn remember_minimizer_bucket(
+    index: &BifrostIndex,
+    cache: &mut MphfLookupCache,
+    min_bytes: &[u8; 8],
+    bucket: usize,
+) {
+    let fingerprint = index.minz_fingerprints.get(bucket).copied().unwrap_or(0);
+    cache.entries[mphf_cache_slot(min_bytes)] = MphfCacheEntry {
+        key: *min_bytes,
+        value: u64::from(bucket as u32) | (u64::from(fingerprint) << 32) | (1 << 48),
+    };
+}
+
+#[inline]
 fn mphf_lookup_cached(
     index: &BifrostIndex,
     cache: &mut MphfLookupCache,
     min_bytes: &[u8; 8],
 ) -> Option<(usize, u16)> {
-    // Canonical minimizers are left-aligned, so their low padding bits carry no entropy.
-    let word = u64::from_le_bytes(*min_bytes);
-    let slot = (word.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 53) as usize;
+    let slot = mphf_cache_slot(min_bytes);
     let entry = &cache.entries[slot];
     let state = entry.value >> 48;
     if state != 0 && entry.key == *min_bytes {

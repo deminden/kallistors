@@ -64,11 +64,30 @@ pub(crate) fn merge_sorted_unique_vec(base: &mut Vec<u32>, extra: &[u32]) {
     *base = merged;
 }
 
+/// Length ratio from which each value of the short list is searched for in the
+/// long one. Below it, reading both lists is faster.
+const SPARSE: usize = 64;
+
+/// How many leading values are below `value`, found near the front first.
+#[inline]
+fn gallop(values: &[u32], value: u32) -> usize {
+    let mut end = 8;
+    while end < values.len() && values[end] < value {
+        end *= 4;
+    }
+    let start = if end == 8 { 0 } else { end / 4 };
+    let end = end.min(values.len());
+    start + values[start..end].partition_point(|&candidate| candidate < value)
+}
+
 pub(crate) fn intersect_sorted(a: &[u32], b: &[u32], out: &mut Vec<u32>) {
     out.clear();
     if a == b {
         out.extend_from_slice(a);
         return;
+    }
+    if super::packed::is_packed(a) {
+        return super::packed::intersect_into(a, b, out);
     }
     if let [value] = a {
         if b.binary_search(value).is_ok() {
@@ -83,10 +102,10 @@ pub(crate) fn intersect_sorted(a: &[u32], b: &[u32], out: &mut Vec<u32>) {
         return;
     }
     let (small, large) = if a.len() <= b.len() { (a, b) } else { (b, a) };
-    if !small.is_empty() && large.len() / small.len() >= 16 {
+    if !small.is_empty() && large.len() / small.len() >= SPARSE {
         let mut cursor = 0;
         for &value in small {
-            cursor += large[cursor..].partition_point(|&candidate| candidate < value);
+            cursor += gallop(&large[cursor..], value);
             if large.get(cursor) == Some(&value) {
                 out.push(value);
                 cursor += 1;
@@ -94,24 +113,34 @@ pub(crate) fn intersect_sorted(a: &[u32], b: &[u32], out: &mut Vec<u32>) {
         }
         return;
     }
+    if super::ec_blocks::intersect_into(a, b, out) {
+        return;
+    }
     let mut i = 0;
     let mut j = 0;
+    // Which side advances is close to random, so move both without branching.
+    out.reserve(a.len().min(b.len()) + 1);
+    let mut written = 0;
+    let slots = out.spare_capacity_mut();
     while i < a.len() && j < b.len() {
-        if a[i] == b[j] {
-            out.push(a[i]);
-            i += 1;
-            j += 1;
-        } else if a[i] < b[j] {
-            i += 1;
-        } else {
-            j += 1;
-        }
+        let (x, y) = (a[i], b[j]);
+        // Each equal pair advances both sides, so `written` is at most the
+        // shorter length. A value that does not match is overwritten.
+        slots[written].write(x);
+        written += usize::from(x == y);
+        i += usize::from(x <= y);
+        j += usize::from(y <= x);
     }
+    // SAFETY: the loop initialized every slot before `written`.
+    unsafe { out.set_len(written) };
 }
 
 // Both inputs are sorted multisets. Writes never overtake the unread prefix.
 #[inline(always)]
 pub(crate) fn intersect_sorted_in_place(a: &mut Vec<u32>, b: &[u32]) {
+    if super::packed::is_packed(a) {
+        return super::packed::intersect_in_place(a, b);
+    }
     if a.is_empty() || b.is_empty() || a[0] > b[b.len() - 1] || b[0] > a[a.len() - 1] {
         a.clear();
         return;
@@ -135,21 +164,21 @@ pub(crate) fn intersect_sorted_in_place(a: &mut Vec<u32>, b: &[u32]) {
         return;
     }
     let mut written = 0;
-    if a.len() <= b.len() / 16 {
+    if a.len() <= b.len() / SPARSE {
         let mut cursor = 0;
         for i in 0..a.len() {
             let value = a[i];
-            cursor += b[cursor..].partition_point(|&candidate| candidate < value);
+            cursor += gallop(&b[cursor..], value);
             if b.get(cursor) == Some(&value) {
                 a[written] = value;
                 written += 1;
                 cursor += 1;
             }
         }
-    } else if b.len() <= a.len() / 16 {
+    } else if b.len() <= a.len() / SPARSE {
         let mut cursor = 0;
         for &value in b {
-            cursor += a[cursor..].partition_point(|&candidate| candidate < value);
+            cursor += gallop(&a[cursor..], value);
             if a.get(cursor) == Some(&value) {
                 a[written] = value;
                 written += 1;
@@ -170,25 +199,17 @@ pub(crate) fn intersect_sorted_in_place(a: &mut Vec<u32>, b: &[u32]) {
             j = i;
             written = i;
         }
+        if super::ec_blocks::intersect_tail(a, i, &b[i..]) {
+            return;
+        }
+        // As above. `written` never passes `i`: only an equal pair moves it,
+        // and then `i` moves too. So a write only touches consumed slots.
         while i < a.len() && j < b.len() {
-            if a[i] == b[j] {
-                let value = a[i];
-                // SAFETY: written=i at loop entry (including a preserved prefix). An equal pair increments
-                // both; only advancing i can increase their gap. Therefore
-                // written<=i<a.len() throughout this branch. No allocation
-                // or truncation occurs in the loop, and value is read before
-                // the mutable slot borrow, including the written==i case.
-                unsafe {
-                    *a.get_unchecked_mut(written) = value;
-                }
-                written += 1;
-                i += 1;
-                j += 1;
-            } else if a[i] < b[j] {
-                i += 1;
-            } else {
-                j += 1;
-            }
+            let (x, y) = (a[i], b[j]);
+            a[written] = x;
+            written += usize::from(x == y);
+            i += usize::from(x <= y);
+            j += usize::from(y <= x);
         }
     }
     a.truncate(written);

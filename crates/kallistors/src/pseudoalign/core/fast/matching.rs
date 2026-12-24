@@ -42,7 +42,14 @@ pub(super) fn all_ascii_uppercase(sequence: &[u8]) -> bool {
         tail.iter().all(u8::is_ascii_uppercase)
     }
     #[cfg(not(target_arch = "aarch64"))]
-    sequence.iter().all(u8::is_ascii_uppercase)
+    {
+        // No early exit inside a block, so that it compiles to vector code.
+        let (blocks, tail) = sequence.as_chunks::<32>();
+        blocks
+            .iter()
+            .all(|block| block.iter().fold(true, |ok, b| ok & b.is_ascii_uppercase()))
+            && tail.iter().all(u8::is_ascii_uppercase)
+    }
 }
 
 #[inline]
@@ -128,6 +135,9 @@ pub(super) fn match_kmer_at_pos_fast_uncached_precomputed<const CACHED: bool>(
                 return Some(found);
             }
             continue;
+        }
+        if positions.len() > 1 {
+            index.prefetch_candidates(positions, false);
         }
         for &pos_id in positions {
             let unitig_id_raw = (pos_id >> 32) as u32;
@@ -578,31 +588,10 @@ pub(super) fn match_kmer_at_pos_fast_with_codes<const CACHED: bool>(
             filter.k() == kmer.len() && !filter.may_contain(read_fwd.min(read_rev))
         });
     let matched = if absent {
-        // No graph k-mer equals this one, so the full lookup would return
-        // None. Leave the candidate list as a cached negative does: backoff
-        // callers read it for rescue decisions.
-        if !allow_tail_minimizer {
-            if CACHED {
-                minimizer_candidates_single_cell(
-                    cache,
-                    kmer,
-                    index.g,
-                    read_fwd,
-                    read_rev,
-                    min_candidates,
-                );
-            } else {
-                minimizer_candidates_cached_into_with_code(
-                    cache,
-                    kmer,
-                    index.g,
-                    read_fwd,
-                    read_rev,
-                    min_candidates,
-                    minimizer_cache_disabled,
-                );
-            }
-        }
+        // No graph k-mer equals this one, so neither the full lookup nor a
+        // rescue can match. An empty candidate list keeps backoff callers
+        // from trying the latter.
+        min_candidates.clear();
         if env_flag(&VERIFY_KMER_FILTER, "KALLISTORS_VERIFY_KMER_FILTER") {
             let full = match_kmer_at_pos_fast_uncached_with_codes::<CACHED>(
                 index,

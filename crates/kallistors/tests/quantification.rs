@@ -4,6 +4,8 @@ pub mod helpers;
 mod batch;
 #[path = "quantification/bootstrap_h5.rs"]
 mod bootstrap_h5;
+#[path = "quantification/index_tables.rs"]
+mod index_tables;
 #[path = "quantification/output_compatibility.rs"]
 mod output_compatibility;
 #[path = "quantification/quant_fragment_histogram.rs"]

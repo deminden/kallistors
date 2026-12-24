@@ -21,6 +21,10 @@ pub struct QuantArgs {
     /// Aggregate match-cache budget across workers; auto scales with threads.
     #[arg(long, default_value = "auto", value_name = "SIZE")]
     pub(crate) match_cache_size: kallistors::pseudoalign::MatchCacheSize,
+    /// Faster EM arithmetic. Runs the same rounds, but estimated counts can
+    /// differ from the default engine in the last digits.
+    #[arg(long, conflicts_with_all = ["bias", "bootstrap_samples"])]
+    fast: bool,
     #[arg(long)]
     timings: bool,
     #[arg(long)]
@@ -155,16 +159,23 @@ pub fn run(args: QuantArgs) -> Result<()> {
     let load_positional_info = filter
         .map(|v| !v.single_overhang && v.fragment_length > 0)
         .unwrap_or(false);
+    let match_cache_size = if args.fast {
+        args.match_cache_size
+            .with_repeated_reads_reused(args.threads)
+    } else {
+        args.match_cache_size
+    };
     let options = PseudoalignOptions {
         strand_specific,
         bias: args.bias,
         fragment_length_samples: args.fragment_length_samples,
-        match_cache_size: args.match_cache_size,
+        match_cache_size,
+        reuse_repeated_reads: args.fast,
         investigation: super::investigation_options_from_env(),
         ..args.mapping.options()
     };
 
-    let cache_allocation = args.match_cache_size.allocation(args.threads)?;
+    let cache_allocation = match_cache_size.allocation(args.threads)?;
     eprintln!(
         "[quant] match cache: {} ({} bytes per worker; {} bytes total across {} workers)",
         args.match_cache_size,
@@ -184,9 +195,15 @@ pub fn run(args: QuantArgs) -> Result<()> {
         call: std::env::args().collect::<Vec<_>>().join(" "),
     };
     run.mark_phase("index_begin");
-    let mut index =
-        super::build_quant_index(&args.index, load_positional_info, args.threads, options)
-            .map_err(|err| anyhow!("pseudoalign failed: {err}"))?;
+    let mut index = super::build_quant_index(
+        &args.index,
+        load_positional_info,
+        args.threads,
+        options,
+        args.fast,
+        filter.map(|filter| filter.fragment_length),
+    )
+    .map_err(|err| anyhow!("pseudoalign failed: {err}"))?;
     index.prepare_read_mapping(options, args.threads.max(1));
     run.mark_phase("index_end");
 
@@ -198,7 +215,13 @@ pub fn run(args: QuantArgs) -> Result<()> {
             let names = index.take_transcript_names();
             let lengths = std::mem::take(&mut index.transcript_lengths);
             let (index_version, k) = (index.index_version, index.k);
-            index.retire();
+            // The EM and output do not need the graph: release it beside them.
+            let retired = if args.threads > 1 {
+                Some(std::thread::spawn(move || index.retire()))
+            } else {
+                index.retire();
+                None
+            };
             let sequences = run.load_sequences(names.eager_slice())?;
             let reference = QuantReference {
                 lengths: &lengths,
@@ -206,9 +229,15 @@ pub fn run(args: QuantArgs) -> Result<()> {
                 index_version,
                 k,
             };
-            run.quantify_and_write(mapped, &args.out_dir, &reference, || {
+            let result = run.quantify_and_write(mapped, &args.out_dir, &reference, move || {
                 names.load().map(Cow::Owned)
-            })
+            });
+            if let Some(retired) = retired {
+                retired
+                    .join()
+                    .map_err(|_| anyhow!("index release panicked"))?;
+            }
+            result
         }
     }
 }
@@ -288,11 +317,16 @@ impl QuantRun<'_> {
         reads2: Option<&Path>,
         start_time: String,
     ) -> Result<MappedSample> {
-        let mut reader1 = kallistors::io::open_fastq_reader(reads1)?;
-        let mut reader2 = reads2.map(kallistors::io::open_fastq_reader).transpose()?;
+        let threads = self.args.threads.max(1);
+        // The mapping threads of the fast mode need about half as many threads
+        // that decode their reads, over all files.
+        let files = 1 + usize::from(reads2.is_some());
+        let decoders = (self.args.fast && threads > 1).then_some((threads / 2 / files).max(2));
+        let open = |path: &Path| kallistors::io::open_fastq_reader_with(path, decoders);
+        let mut reader1 = open(reads1)?;
+        let mut reader2 = reads2.map(open).transpose()?;
 
         let start = Instant::now();
-        let threads = self.args.threads.max(1);
         self.mark_phase("reads_begin");
         let ec_counts = if let Some(reader2) = reader2.as_mut() {
             kallistors::pseudoalign::pseudoalign_paired_bifrost_with_options_threaded(
@@ -323,12 +357,39 @@ impl QuantRun<'_> {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn h5_output<'a>(
+        &'a self,
+        target_names: &'a [&'a str],
+        reference: &QuantReference<'a>,
+        result: &'a kallistors::quant::QuantResult,
+        bootstrap_est_counts: &'a [&'a [f64]],
+        reads_processed: u64,
+        fragment_length_hist: Option<&'a [u32]>,
+        bias_observed: Option<&'a [u32]>,
+        start_time: &'a str,
+    ) -> kallistors::quant::H5QuantOutput<'a> {
+        kallistors::quant::H5QuantOutput {
+            target_names,
+            target_lengths: reference.lengths,
+            result,
+            bootstrap_est_counts,
+            reads_processed,
+            fragment_length_hist,
+            bias_observed,
+            index_version: reference.index_version,
+            kallisto_version: concat!("kallistors ", env!("CARGO_PKG_VERSION")),
+            call: &self.call,
+            start_time,
+        }
+    }
+
     fn quantify_and_write<'names>(
         &self,
         mapped: MappedSample,
         out_dir: &Path,
         reference: &QuantReference<'_>,
-        load_names: impl FnOnce() -> kallistors::Result<Cow<'names, [String]>>,
+        load_names: impl FnOnce() -> kallistors::Result<Cow<'names, [String]>> + Send,
     ) -> Result<()> {
         let args = self.args;
         let single = args.single;
@@ -375,9 +436,48 @@ impl QuantRun<'_> {
         };
         let mut ec_input = Some(ec_input);
         self.mark_phase("em_begin");
-        let result = {
+        // Only the output needs the names, and most of the HDF5 file does not
+        // depend on the EM: a spare thread prepares both meanwhile.
+        let prepare = || -> kallistors::Result<_> {
+            let names = load_names()?;
+            let template = if args.fast && args.threads > 1 && !args.plaintext {
+                let targets = names.iter().map(String::as_str).collect::<Vec<_>>();
+                let pending = kallistors::quant::QuantResult {
+                    est_counts: Vec::new(),
+                    tpm: Vec::new(),
+                    eff_lengths: Vec::new(),
+                    post_bias: None,
+                };
+                kallistors::quant::H5Template::new(self.h5_output(
+                    &targets,
+                    reference,
+                    &pending,
+                    &[],
+                    reads_processed,
+                    fragment_length_hist.as_deref(),
+                    None,
+                    &start_time,
+                ))?
+            } else {
+                None
+            };
+            Ok((names, template))
+        };
+        let mut quantify = || -> kallistors::Result<_> {
             let _em_timing = kallistors::timing::scoped(kallistors::timing::Stage::Em);
-            if args.bootstrap_samples == 0 {
+            if args.fast {
+                kallistors::quant::em_quantify_fast(
+                    ec_input.take().expect("owned EC input available"),
+                    reference.lengths,
+                    if single {
+                        None
+                    } else {
+                        fragment_length_hist.as_deref()
+                    },
+                    quant_options,
+                    args.threads,
+                )
+            } else if args.bootstrap_samples == 0 {
                 kallistors::quant::em_quantify_owned_with_fragment_histogram_threaded(
                     ec_input.take().expect("owned EC input available"),
                     reference.lengths,
@@ -390,7 +490,7 @@ impl QuantRun<'_> {
                     },
                     quant_options,
                     args.threads,
-                )?
+                )
             } else {
                 kallistors::quant::em_quantify_with_fragment_histogram_threaded(
                     ec_input.as_ref().expect("bootstrap EC input retained"),
@@ -404,12 +504,25 @@ impl QuantRun<'_> {
                     },
                     quant_options,
                     args.threads,
-                )?
+                )
             }
         };
-        self.mark_phase("em_end");
-
-        let transcript_names = load_names()?;
+        let (transcript_names, template, result) = if args.threads > 1 {
+            std::thread::scope(|scope| -> Result<_> {
+                let prepared = scope.spawn(prepare);
+                let result = quantify()?;
+                self.mark_phase("em_end");
+                let (names, template) = prepared
+                    .join()
+                    .map_err(|_| anyhow!("name reader panicked"))??;
+                Ok((names, template, result))
+            })?
+        } else {
+            let result = quantify()?;
+            self.mark_phase("em_end");
+            let (names, template) = prepare()?;
+            (names, template, result)
+        };
         let output_timing = kallistors::timing::scoped(kallistors::timing::Stage::QuantOutput);
         fs::create_dir_all(out_dir)?;
         let abundance_path = out_dir.join("abundance.tsv");
@@ -459,7 +572,9 @@ impl QuantRun<'_> {
                 }
             }
 
-            if !args.plaintext {
+            if let Some(template) = template {
+                template.write(&out_dir.join("abundance.h5"), &result)?;
+            } else if !args.plaintext {
                 let h5_path = out_dir.join("abundance.h5");
                 let bootstrap_counts = bootstrap_results
                     .iter()
@@ -467,19 +582,16 @@ impl QuantRun<'_> {
                     .collect::<Vec<_>>();
                 kallistors::quant::write_abundance_h5(
                     &h5_path,
-                    kallistors::quant::H5QuantOutput {
-                        target_names: &target_names,
-                        target_lengths: reference.lengths,
-                        result: &result,
-                        bootstrap_est_counts: &bootstrap_counts,
+                    self.h5_output(
+                        &target_names,
+                        reference,
+                        &result,
+                        &bootstrap_counts,
                         reads_processed,
-                        fragment_length_hist: fragment_length_hist.as_deref(),
-                        bias_observed: bias.as_ref().map(|counts| counts.counts.as_slice()),
-                        index_version: reference.index_version,
-                        kallisto_version: &format!("kallistors {}", env!("CARGO_PKG_VERSION")),
-                        call: &self.call,
-                        start_time: &start_time,
-                    },
+                        fragment_length_hist.as_deref(),
+                        bias.as_ref().map(|counts| counts.counts.as_slice()),
+                        &start_time,
+                    ),
                 )?;
             }
 

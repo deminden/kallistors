@@ -66,6 +66,37 @@ pub(crate) fn encode_sixteen_bases(bytes: &[u8; 16]) -> Option<u64> {
     }
 }
 
+/// As above with baseline SSE2.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub(crate) fn encode_sixteen_bases(bytes: &[u8; 16]) -> Option<u64> {
+    use std::arch::x86_64::*;
+    // SAFETY: SSE2 is baseline on x86-64; the load covers a complete array.
+    unsafe {
+        let input = _mm_loadu_si128(bytes.as_ptr().cast());
+        let upper = _mm_and_si128(input, _mm_set1_epi8(0xdf_u8 as i8));
+        let is = |base: u8| _mm_cmpeq_epi8(upper, _mm_set1_epi8(base as i8));
+        let valid = _mm_or_si128(
+            _mm_or_si128(is(b'A'), is(b'C')),
+            _mm_or_si128(is(b'G'), is(b'T')),
+        );
+        if _mm_movemask_epi8(valid) != 0xffff {
+            return None;
+        }
+        // Shifts cross byte borders; the mask drops what comes across.
+        let codes = _mm_and_si128(
+            _mm_xor_si128(_mm_srli_epi16::<1>(input), _mm_srli_epi16::<2>(input)),
+            _mm_set1_epi8(3),
+        );
+        // Earlier bases go to higher bits: join two, four, then all of them.
+        let first = _mm_and_si128(codes, _mm_set1_epi16(0xff));
+        let pairs = _mm_or_si128(_mm_slli_epi16::<2>(first), _mm_srli_epi16::<8>(codes));
+        let fours = _mm_madd_epi16(pairs, _mm_set1_epi32(1 << 16 | 16));
+        let packed = _mm_packus_epi16(_mm_packs_epi32(fours, fours), fours);
+        Some(u64::from((_mm_cvtsi128_si32(packed) as u32).swap_bytes()))
+    }
+}
+
 #[inline]
 pub(crate) fn reverse_complement_word(forward: u64, len: usize) -> u64 {
     if len == 0 {
@@ -81,14 +112,18 @@ pub(crate) fn reverse_complement_word(forward: u64, len: usize) -> u64 {
 
 // Both words are right-aligned, with the first base in the highest used pair
 // of bits. Validate every byte before using the ASCII-to-two-bit shortcut.
+#[inline(always)]
 pub(crate) fn encode_kmer_pair(seq: &[u8]) -> Option<(u64, u64)> {
     if seq.len() > 32 {
         return None;
     }
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "neon",
-        target_endian = "little"
+    #[cfg(any(
+        target_arch = "x86_64",
+        all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        )
     ))]
     if seq.len() >= 16 {
         let first = encode_sixteen_bases(seq[..16].try_into().expect("sixteen bases"))?;

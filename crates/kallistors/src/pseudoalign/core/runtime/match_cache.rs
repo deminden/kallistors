@@ -89,6 +89,7 @@ impl SharedMatchTable {
                 layout.size()
             )))
         })?;
+        crate::util::memory::prefer_large_pages(raw, len);
         Ok(std::sync::Arc::new(Self {
             pointer,
             len,
@@ -265,7 +266,7 @@ impl FastKmerMatchCache {
         (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32) as usize & (self.entries.len() - 1)
     }
 
-    #[inline]
+    #[inline(always)]
     pub(super) fn get(&self, key: u64, flags: u8) -> Option<Option<FastKmerMatch>> {
         if let Some(shared) = &self.shared {
             return shared.get(key, flags);
@@ -344,6 +345,44 @@ impl MphfLookupCache {
         self.matches.put(key, flags, value);
     }
 
+    /// Whether the filter proves that no graph k-mer equals this one.
+    #[inline]
+    pub(crate) fn known_absent(&self, canonical: u64) -> bool {
+        self.kmer_filter
+            .as_ref()
+            .is_some_and(|filter| !filter.may_contain(canonical))
+    }
+
+    /// `KmerFilter::skip_absent` after a k-mer that has no match; `None`
+    /// without a filter.
+    #[inline]
+    pub(crate) fn skip_absent(
+        &self,
+        seq: &[u8],
+        codes: (u64, u64),
+        start: usize,
+        end: usize,
+    ) -> Option<usize> {
+        let filter = self.kmer_filter.as_ref()?;
+        Some(filter.skip_absent(seq, codes, start, end))
+    }
+
+    /// Hint what the scanner reads first for a k-mer inside a run of misses.
+    #[inline]
+    pub(crate) fn prefetch_streak_key(&self, forward: u64, canonical: u64) {
+        if let Some(filter) = &self.kmer_filter {
+            prefetch_match_cache_line(filter.block_pointer(canonical));
+        } else {
+            self.prefetch_match_key(forward, canonical);
+        }
+    }
+
+    /// The cached answer for the lookup that starts a read, if any.
+    #[inline]
+    pub(crate) fn match_peek(&self, key: u64) -> Option<Option<FastKmerMatch>> {
+        self.matches.get(key, 15)
+    }
+
     #[inline]
     pub(crate) fn prefetch_match_capacity(&self) -> bool {
         cfg!(any(target_arch = "aarch64", target_arch = "x86_64"))
@@ -353,6 +392,17 @@ impl MphfLookupCache {
                 .as_ref()
                 .map_or(self.matches.entries.len(), |shared| shared.len())
                 >= (1 << 21)
+    }
+
+    /// Hint the slots of a read's first and last k-mers. Read-only.
+    #[inline]
+    pub(crate) fn prefetch_match_word_ends(&self, sequence: &[u8]) {
+        let ends = [sequence.first_chunk::<31>(), sequence.last_chunk()];
+        for kmer in ends.into_iter().flatten() {
+            if let Some((forward, reverse)) = crate::dna::encode_kmer_pair(kmer) {
+                self.prefetch_match_key(forward, forward.min(reverse));
+            }
+        }
     }
 
     /// Hint the slot of one forward k-mer word. Read-only.
@@ -369,28 +419,6 @@ impl MphfLookupCache {
             unsafe { self.matches.entries.as_ptr().add(slot) }.cast::<u8>()
         };
         prefetch_match_cache_line(pointer);
-    }
-
-    /// Hint the slots of a read's first and last forward k-mer words.
-    /// Read-only: no lookup, insertion or retained pointer.
-    #[inline]
-    pub(crate) fn prefetch_match_word_ends(&self, sequence: &[u8]) {
-        if sequence.len() < 31 {
-            return;
-        }
-        for pos in [0, sequence.len() - 31] {
-            if let Some((forward, _)) = crate::dna::encode_kmer_pair(&sequence[pos..pos + 31]) {
-                let pointer = if let Some(shared) = &self.matches.shared {
-                    shared.slot_pointer(forward)
-                } else {
-                    let slot = self.matches.slot(forward);
-                    // SAFETY: cache construction/scoped resizing ensures a nonzero
-                    // power-of-two table; slot masks into this live allocation.
-                    unsafe { self.matches.entries.as_ptr().add(slot) }.cast::<u8>()
-                };
-                prefetch_match_cache_line(pointer);
-            }
-        }
     }
 }
 

@@ -1,9 +1,13 @@
+mod lookahead;
 mod matching;
 mod pair_cache;
+use lookahead::Lookahead;
 use pair_cache::PairData;
 pub(crate) use pair_cache::ScopedEcPairs;
 mod rescue;
 mod scanner;
+mod seen;
+pub(crate) use seen::{Reuse, SeenReads};
 
 use matching::{all_ascii_uppercase, match_kmer_at_pos_fast_with_codes};
 use scanner::ec_for_read_bifrost_fast_with_cache;
@@ -14,7 +18,8 @@ use super::super::debug::{
     format_positions_sample,
 };
 use super::super::ec::{
-    KmerPairCursor, encode_kmer_pair, encoded_kmer_at_or_after, intersect_sorted_in_place,
+    KmerPairCursor, encode_kmer_pair, encoded_kmer_at_or_after, intersect_sorted,
+    intersect_sorted_in_place,
 };
 use super::super::minimizers::minimizer_tail_for_encoded;
 use super::super::{BifrostIndex, Hit, MatchInfo, PseudoalignOptions, ReadEc, Strand};
@@ -36,6 +41,9 @@ struct OnlineIntersection<'index, 'scratch> {
     initial: Option<&'index [u32]>,
     owned: &'scratch mut Vec<u32>,
     pairs: Option<&'scratch mut PairData>,
+    reuse: Option<&'scratch mut Reuse>,
+    /// List to intersect with once its answer in `reuse` has arrived.
+    pending: Option<(seen::ReadKey, &'index [u32])>,
 }
 impl std::ops::Deref for OnlineIntersection<'_, '_> {
     type Target = [u32];
@@ -47,9 +55,43 @@ impl<'index> OnlineIntersection<'index, '_> {
     fn initialize(&mut self, ec: &'index [u32]) {
         self.initial = Some(ec);
     }
+    /// `intersect`, but the last list can wait for `settle`. An intersection
+    /// that turns out empty rejects the read whenever that is seen.
+    #[inline(always)]
+    fn intersect_later(&mut self, ec: &'index [u32]) {
+        self.settle();
+        match (&self.reuse, self.initial) {
+            (Some(reuse), Some(initial)) if !initial.is_empty() => {
+                if !std::ptr::eq(initial, ec) {
+                    self.pending = Some((reuse.request(initial, ec), ec));
+                }
+            }
+            (_, Some([])) => {}
+            _ => self.intersect(ec),
+        }
+    }
+    #[inline(always)]
+    fn settle(&mut self) {
+        if let Some((key, ec)) = self.pending.take()
+            && let (Some(reuse), Some(initial)) = (&mut self.reuse, self.initial)
+        {
+            self.initial = reuse.requested(key, initial, ec, self.owned);
+            if self.initial.is_some() {
+                self.owned.clear();
+            }
+        }
+    }
     #[inline(always)]
     fn intersect(&mut self, ec: &'index [u32]) {
         let initial = self.initial;
+        if let (Some(reuse), Some(initial)) = (&mut self.reuse, initial) {
+            // A result without room for a permanent copy stays in `owned`.
+            self.initial = reuse.intersect(initial, ec, self.owned);
+            if self.initial.is_some() {
+                self.owned.clear();
+            }
+            return;
+        }
         let key = self.pairs.as_ref().and_then(|_| {
             self.owned
                 .is_empty()
@@ -73,6 +115,14 @@ impl<'index> OnlineIntersection<'index, '_> {
             if std::ptr::eq(initial, ec) || initial == ec {
                 return;
             }
+            if super::super::packed::is_packed(initial) {
+                intersect_sorted(initial, ec, self.owned);
+                self.initial = [initial, ec].into_iter().find(|list| self.owned == list);
+                if self.initial.is_some() {
+                    self.owned.clear();
+                }
+                return;
+            }
             // Nonoverlapping transcript ranges prove rejection before a copy.
             if initial.is_empty()
                 || ec.is_empty()
@@ -89,94 +139,17 @@ impl<'index> OnlineIntersection<'index, '_> {
             };
             // Many adjacent transcript annotations add/remove alternatives. A
             // subset is already the exact intersection and can remain borrowed.
-            if shorter.len() != longer.len() && sorted_subset(shorter, longer) {
+            intersect_sorted(shorter, longer, self.owned);
+            if self.owned.len() == shorter.len() {
+                self.owned.clear();
                 self.initial = Some(shorter);
-                return;
+            } else {
+                self.initial = None;
             }
-            self.owned.extend_from_slice(shorter);
-            self.initial = None;
-            intersect_sorted_in_place(self.owned, longer);
         } else {
             intersect_sorted_in_place(self.owned, ec);
         }
     }
-}
-
-fn sorted_subset(shorter: &[u32], longer: &[u32]) -> bool {
-    if shorter.is_empty() {
-        return true;
-    }
-    if longer.is_empty()
-        || shorter[0] < longer[0]
-        || shorter[shorter.len() - 1] > longer[longer.len() - 1]
-    {
-        return false;
-    }
-    let mut cursor = 0;
-    // Positive shorter length is established above. This is exactly
-    // floor(longer/shorter)>=16, using a constant shift instead of division.
-    if shorter.len() <= longer.len() / 16 {
-        for &value in shorter {
-            if longer.get(cursor) == Some(&value) {
-                cursor += 1;
-                continue;
-            }
-            let remaining = &longer[cursor..];
-            let mut upper = 1usize;
-            while upper < remaining.len() && remaining[upper] < value {
-                upper = upper.saturating_mul(2);
-            }
-            let lower = (upper >> 1).min(remaining.len());
-            let upper = upper.min(remaining.len());
-            cursor +=
-                lower + remaining[lower..upper].partition_point(|&candidate| candidate < value);
-            if longer.get(cursor) != Some(&value) {
-                return false;
-            }
-            cursor += 1;
-        }
-        return true;
-    }
-    // Near-sized ECs often retain long identical runs around an internal
-    // insertion. Consume both equal blocks once; a mismatch resumes the same
-    // ordered scalar membership traversal, including duplicate multiplicity.
-    // Sparse galloping above and the dense general fallback below are intact.
-    if shorter.len() >= 8
-        && shorter.len() <= longer.len()
-        && longer.len() - shorter.len() < shorter.len()
-    {
-        let (mut remaining, mut available) = (shorter, longer);
-        while !remaining.is_empty() {
-            if remaining.len() >= 4 && available.len() >= 4 && remaining[..4] == available[..4] {
-                remaining = &remaining[4..];
-                available = &available[4..];
-                continue;
-            }
-            let value = remaining[0];
-            while available
-                .first()
-                .is_some_and(|&candidate| candidate < value)
-            {
-                available = &available[1..];
-            }
-            if available.first() != Some(&value) {
-                return false;
-            }
-            remaining = &remaining[1..];
-            available = &available[1..];
-        }
-        return true;
-    }
-    for &value in shorter {
-        while cursor < longer.len() && longer[cursor] < value {
-            cursor += 1;
-        }
-        if longer.get(cursor) != Some(&value) {
-            return false;
-        }
-        cursor += 1;
-    }
-    true
 }
 
 #[derive(Default)]
@@ -185,6 +158,9 @@ pub(super) struct FastScannerScratch {
     jump_candidates: Vec<([u8; 8], usize)>,
     online_intersection: Vec<u32>,
     pairs: Option<Box<PairData>>,
+    reuse: Option<Reuse>,
+    /// Where the next scan starts. No k-mer before it is in the graph.
+    first: usize,
 }
 
 impl FastScannerScratch {
@@ -261,16 +237,14 @@ pub(super) fn ec_for_read_bifrost_fast_counting_borrowed<'index, const PLACEMENT
 
 // Scope existing per-thread state over an ordered sequence batch. The same
 // scanner handles every read; reset/diagnostic/alternate paths keep old calls.
-/// Reads or pairs ahead whose first/last k-mer match slots are prefetched.
-const PREFETCH_PAIRS: usize = 2;
-
 pub(crate) fn try_single_counting_batch<'index>(
     index: &'index BifrostIndex,
     batch: &crate::io::PackedSeqBatch,
     strand: Strand,
     options: PseudoalignOptions,
     pairs: &mut ScopedEcPairs<'index>,
-    mut count: impl FnMut(Option<BorrowedReadEc<'index>>),
+    filter: impl Fn(BorrowedReadEc<'index>) -> std::borrow::Cow<'index, [u32]>,
+    mut count: impl FnMut(&[u32], bool),
 ) -> bool {
     if index.k == 0
         || super::super::reset_all_caches_per_read()
@@ -291,20 +265,42 @@ pub(crate) fn try_single_counting_batch<'index>(
                 "KALLISTORS_DISABLE_MATCH_CACHE",
             );
         if prefetch {
-            for idx in 0..PREFETCH_PAIRS.min(batch.len()) {
-                cache.prefetch_match_word_ends(batch.seq(idx));
+            std::mem::swap(pairs.reuse(), &mut scratch.reuse);
+        }
+        let table = scratch
+            .reuse
+            .as_ref()
+            .map(|reuse| std::sync::Arc::clone(&reuse.table));
+        let table = table.as_deref();
+        let mut ahead = Lookahead::<1>::new();
+        if prefetch {
+            for idx in 0..lookahead::DEPTH.min(batch.len()) {
+                ahead.advance(index, cache, table, |at| [batch.seq(at)]);
+                ahead.start(cache, table, idx, [batch.seq(idx)]);
             }
         }
         for (idx, record) in batch.records().enumerate() {
-            if prefetch && idx + PREFETCH_PAIRS < batch.len() {
-                cache.prefetch_match_word_ends(batch.seq(idx + PREFETCH_PAIRS));
+            let ([key], first) = (ahead.keys(idx), ahead.first(idx));
+            if prefetch {
+                ahead.advance(index, cache, table, |at| [batch.seq(at)]);
+                let next = idx + lookahead::DEPTH;
+                if next < batch.len() {
+                    ahead.start(cache, table, next, [batch.seq(next)]);
+                }
             }
             if record.seq.len() < index.k {
-                count(None);
+                count(&[], false);
+                continue;
+            }
+            if let Some(table) = table
+                && let Some(known) = table.get_list(key)
+            {
+                count(known, true);
                 continue;
             }
             scratch.clear();
-            count(ec_for_read_bifrost_fast_with_cache::<false, true, true>(
+            [scratch.first] = first;
+            let ec = ec_for_read_bifrost_fast_with_cache::<false, true, true>(
                 index,
                 record.seq,
                 strand,
@@ -312,7 +308,22 @@ pub(crate) fn try_single_counting_batch<'index>(
                 options,
                 cache,
                 &mut scratch,
-            ));
+            )
+            .map_or(std::borrow::Cow::Borrowed(&[][..]), &filter);
+            let mut list = None;
+            if let Some(reuse) = &mut scratch.reuse {
+                let permanent = match ec {
+                    std::borrow::Cow::Borrowed(ec) => Some(ec),
+                    std::borrow::Cow::Owned(_) => None,
+                };
+                list = reuse
+                    .table
+                    .store(key, &ec, permanent, false, &mut reuse.lists);
+            }
+            count(list.unwrap_or(&ec), list.is_some());
+        }
+        if prefetch {
+            std::mem::swap(pairs.reuse(), &mut scratch.reuse);
         }
         if pair_scope_entered {
             pairs.leave(&mut scratch.pairs);
@@ -322,6 +333,17 @@ pub(crate) fn try_single_counting_batch<'index>(
         cache.scan_scratch = Some(scratch);
     });
     true
+}
+
+/// Whether `try_paired_counting_batch` accepts this index and policy.
+pub(crate) fn paired_counting_batch_supported(
+    index: &BifrostIndex,
+    options: PseudoalignOptions,
+) -> bool {
+    index.k != 0
+        && !super::super::reset_all_caches_per_read()
+        && !options.investigation.any_enabled()
+        && super::runtime::fast_path_enabled(index, false, options)
 }
 
 // Use the established read scanner with one cache/scratch borrow per ordered
@@ -335,24 +357,25 @@ pub(crate) fn try_paired_counting_batch<'index>(
     range: std::ops::Range<usize>,
     strand: Strand,
     options: PseudoalignOptions,
+    placement: bool,
     pairs: &mut ScopedEcPairs<'index>,
-    count: impl FnMut(Option<BorrowedReadEc<'index>>, Option<BorrowedReadEc<'index>>),
+    count: impl FnMut(
+        Option<BorrowedReadEc<'index>>,
+        Option<BorrowedReadEc<'index>>,
+        Option<&mut Reuse>,
+    ),
 ) -> bool {
-    if index.k == 0
-        || super::super::reset_all_caches_per_read()
-        || options.investigation.any_enabled()
-        || !super::runtime::fast_path_enabled(index, false, options)
-    {
+    if !paired_counting_batch_supported(index, options) {
         return false;
     }
     super::runtime::ensure_cache_context(index);
-    if options.strand_specific.is_some() {
+    if placement || options.strand_specific.is_some() {
         paired_counting_batch_with_cache::<true>(
-            index, left, right, range, strand, options, pairs, count,
+            index, left, right, range, strand, options, !placement, pairs, count,
         );
     } else {
         paired_counting_batch_with_cache::<false>(
-            index, left, right, range, strand, options, pairs, count,
+            index, left, right, range, strand, options, !placement, pairs, count,
         );
     }
     true
@@ -366,8 +389,13 @@ fn paired_counting_batch_with_cache<'index, const PLACEMENT: bool>(
     range: std::ops::Range<usize>,
     strand: Strand,
     options: PseudoalignOptions,
+    reuse: bool,
     pairs: &mut ScopedEcPairs<'index>,
-    mut count: impl FnMut(Option<BorrowedReadEc<'index>>, Option<BorrowedReadEc<'index>>),
+    mut count: impl FnMut(
+        Option<BorrowedReadEc<'index>>,
+        Option<BorrowedReadEc<'index>>,
+        Option<&mut Reuse>,
+    ),
 ) {
     super::runtime::with_mphf_lookup_cache(|cache| {
         let mut scratch = cache.scan_scratch.take().unwrap_or_default();
@@ -379,38 +407,48 @@ fn paired_counting_batch_with_cache<'index, const PLACEMENT: bool>(
                 &super::runtime::DISABLE_MATCH_CACHE,
                 "KALLISTORS_DISABLE_MATCH_CACHE",
             );
-        // Hint the match-cache slots of the first and last k-mer of both mates
-        // PREFETCH_PAIRS ahead; read-only, so matching and order are unchanged.
+        // Answers do not include placements, so a run that still samples
+        // fragment lengths maps every read.
+        if reuse && prefetch {
+            std::mem::swap(pairs.reuse(), &mut scratch.reuse);
+        }
+        let table = scratch
+            .reuse
+            .as_ref()
+            .map(|reuse| std::sync::Arc::clone(&reuse.table));
+        let table = table.as_deref();
         let end = range.end;
+        let mut ahead = Lookahead::<2>::new();
+        // SAFETY: only called with positions inside the validated range.
+        let mates = |at| unsafe { [left.seq_unchecked(at), right.seq_unchecked(at)] };
         if prefetch {
-            for ahead in range.start..(range.start + PREFETCH_PAIRS).min(end) {
-                // SAFETY: ahead lies inside the validated range.
-                let (l, r) = unsafe { (left.seq_unchecked(ahead), right.seq_unchecked(ahead)) };
-                cache.prefetch_match_word_ends(l);
-                cache.prefetch_match_word_ends(r);
+            for next in range.start..(range.start + lookahead::DEPTH).min(end) {
+                ahead.advance(index, cache, table, mates);
+                ahead.start(cache, table, next, mates(next));
             }
         }
         for idx in range {
-            // SAFETY: the caller validated both batch lengths and this range.
-            let left_sequence = unsafe { left.seq_unchecked(idx) };
-            let right_sequence = unsafe { right.seq_unchecked(idx) };
-            if prefetch && idx + PREFETCH_PAIRS < end {
-                // SAFETY: idx + PREFETCH_PAIRS lies inside the validated range.
-                let (l, r) = unsafe {
-                    (
-                        left.seq_unchecked(idx + PREFETCH_PAIRS),
-                        right.seq_unchecked(idx + PREFETCH_PAIRS),
-                    )
-                };
-                cache.prefetch_match_word_ends(l);
-                cache.prefetch_match_word_ends(r);
+            let (keys, first) = (ahead.keys(idx), ahead.first(idx));
+            if prefetch {
+                ahead.advance(index, cache, table, mates);
+                let next = idx + lookahead::DEPTH;
+                if next < end {
+                    ahead.start(cache, table, next, mates(next));
+                }
             }
-            let mut scan = |seq: &[u8]| {
+            let mut answer = |mate: usize| {
+                let seq = mates(idx)[mate];
                 if seq.len() < index.k {
                     return None;
                 }
+                if let Some(table) = table
+                    && let Some(known) = table.get(keys[mate])
+                {
+                    return known;
+                }
                 scratch.clear();
-                ec_for_read_bifrost_fast_with_cache::<false, true, PLACEMENT>(
+                scratch.first = first[mate];
+                let mut read = ec_for_read_bifrost_fast_with_cache::<false, true, PLACEMENT>(
                     index,
                     seq,
                     strand,
@@ -419,26 +457,35 @@ fn paired_counting_batch_with_cache<'index, const PLACEMENT: bool>(
                     cache,
                     &mut scratch,
                 )
-            };
-            let a = scan(left_sequence).map(|read| {
-                if let Some(mode) = options.strand_specific {
-                    read.filter_strand(index, mode, true)
-                } else {
-                    read
+                .map(|read| match options.strand_specific {
+                    Some(mode) => read.filter_strand(index, mode, mate == 0),
+                    None => read,
+                });
+                if let Some(reuse) = &mut scratch.reuse {
+                    let (ec, permanent, rejected) = match &read {
+                        Some(read) => (read.ec(), read.borrowed, read.read.hard_reject_pair),
+                        None => (&[][..], None, false),
+                    };
+                    let key = keys[mate];
+                    let list = reuse
+                        .table
+                        .store(key, ec, permanent, rejected, &mut reuse.lists);
+                    if let (Some(read), Some(list)) = (&mut read, list) {
+                        read.borrowed = Some(list);
+                    }
                 }
-            });
+                read
+            };
+            let a = answer(0);
             if a.as_ref().is_some_and(|read| read.read.hard_reject_pair) {
-                count(a, None);
+                count(a, None, None);
                 continue;
             }
-            let b = scan(right_sequence).map(|read| {
-                if let Some(mode) = options.strand_specific {
-                    read.filter_strand(index, mode, false)
-                } else {
-                    read
-                }
-            });
-            count(a, b);
+            let b = answer(1);
+            count(a, b, scratch.reuse.as_mut());
+        }
+        if reuse && prefetch {
+            std::mem::swap(pairs.reuse(), &mut scratch.reuse);
         }
         if pair_scope_entered {
             pairs.leave(&mut scratch.pairs);
@@ -486,6 +533,8 @@ mod borrowed_prefix_tests {
             initial: None,
             owned: &mut scratch,
             pairs: None,
+            reuse: None,
+            pending: None,
         };
         online.initialize(&original);
         online.intersect(&same);
@@ -533,63 +582,14 @@ mod borrowed_prefix_tests {
                     initial: Some(left),
                     owned: &mut scratch,
                     pairs: None,
+                    reuse: None,
+                    pending: None,
                 };
                 intersection.intersect(right);
                 assert_eq!(&*intersection, &expected);
                 if expected == *left || expected == *right {
                     assert!(intersection.initial.is_some());
                 }
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod skewed_subset_tests {
-    use super::sorted_subset;
-
-    #[test]
-    fn skewed_subset_matches_independent_multiset_oracle() {
-        for length in [0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 255, 256, 257] {
-            let longer: Vec<u32> = (0..length).map(|i| ((i / 2) * 3) as u32).collect();
-            let mut cases = vec![vec![], vec![0], vec![1], vec![u32::MAX], vec![0, 0, 0]];
-            for count in 0..=8 {
-                let count = count.min(length);
-                cases.push(longer[..count].to_vec());
-                cases.push(longer[length - count..].to_vec());
-            }
-            for stride in [15, 16, 17, 32] {
-                cases.push(longer.iter().step_by(stride).copied().take(8).collect());
-            }
-            let missing: Vec<_> = cases
-                .iter()
-                .filter(|case| case.len() >= 3)
-                .map(|case| {
-                    let mut case = case.clone();
-                    let middle = case.len() / 2;
-                    case[middle] += 1;
-                    case.sort_unstable();
-                    case
-                })
-                .collect();
-            cases.extend(missing);
-            for shorter in cases {
-                // Independent multiplicity oracle, with no cursor/gallop or
-                // borrowed subset helper shared with the implementation.
-                let mut remaining = longer.clone();
-                let expected = shorter.iter().all(|value| {
-                    if let Some(at) = remaining.iter().position(|item| item == value) {
-                        remaining.remove(at);
-                        true
-                    } else {
-                        false
-                    }
-                });
-                assert_eq!(
-                    sorted_subset(&shorter, &longer),
-                    expected,
-                    "shorter={shorter:?} longer={longer:?}"
-                );
             }
         }
     }

@@ -278,16 +278,21 @@ pub(crate) fn pseudoalign_single_end_bifrost_batch_into<'index>(
 ) {
     if !super::bias_sampling_pending(counts.bias.as_ref(), options.max_bias)
         && super::counting_filters_supported(index, options)
-        && super::core::try_single_counting_batch(index, &batch, strand, options, pairs, |read| {
-            counts.reads_processed = counts.reads_processed.saturating_add(1);
-            if let Some(read) = read {
-                let ec = single_counting_ec(index, read, filter, options);
+        && super::core::try_single_counting_batch(
+            index,
+            &batch,
+            strand,
+            options,
+            pairs,
+            |read| single_counting_ec(index, read, filter, options),
+            |ec, permanent| {
+                counts.reads_processed = counts.reads_processed.saturating_add(1);
                 if !ec.is_empty() {
                     counts.reads_aligned = counts.reads_aligned.saturating_add(1);
-                    super::utils::add_ec_count_slice(counts, ec_map, &ec);
+                    super::utils::add_ec_count_slice(counts, ec_map, ec, permanent);
                 }
-            }
-        })
+            },
+        )
     {
         return;
     }
@@ -309,7 +314,7 @@ pub(crate) fn pseudoalign_single_end_bifrost_batch_into<'index>(
             let ec = single_counting_ec(index, read, filter, options);
             if !ec.is_empty() {
                 counts.reads_aligned = counts.reads_aligned.saturating_add(1);
-                super::utils::add_ec_count_slice(counts, ec_map, &ec);
+                super::utils::add_ec_count_slice(counts, ec_map, &ec, false);
             }
             continue;
         }
@@ -363,6 +368,7 @@ fn pseudoalign_single_end_bifrost_inner<R: ReadSource>(
     filter: Option<FragmentFilter>,
     options: PseudoalignOptions,
 ) -> Result<EcCounts> {
+    index.assert_plain_lists();
     let _cache_budget = super::core::MatchCacheBudgetScope::enter(
         options.match_cache_size.allocation(1)?.entries_per_worker(),
     )?;

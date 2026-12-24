@@ -8,7 +8,7 @@ use std::ops::Range;
 // its MSVC/nonatomic fallback also needs serial initialization before these
 // decoder tasks. The C entry point takes no pointers or ownership.
 #[cfg(target_arch = "x86_64")]
-fn prepare_decoder_isa() {
+pub(super) fn prepare_decoder_isa() {
     unsafe extern "C" {
         fn croaring_hardware_support() -> std::ffi::c_int;
     }
@@ -21,7 +21,7 @@ fn prepare_decoder_isa() {
     });
 }
 #[cfg(not(target_arch = "x86_64"))]
-fn prepare_decoder_isa() {}
+pub(super) fn prepare_decoder_isa() {}
 const RAW_BYTES: usize = 64 * 1024 * 1024;
 const FRAMES: usize = 1 << 16;
 const TASK: usize = 1 << 12;

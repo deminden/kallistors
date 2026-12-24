@@ -16,13 +16,9 @@ fn hints_do_not_insert_evict_or_change_exact_match_answers() {
     cache.match_put(key ^ 1, 14, None);
     let before = cache.matches.entries.as_ptr();
     let length = cache.matches.entries.len();
-    for sequence in [
-        sequence.as_slice(),
-        b"ACGT".as_slice(),
-        b"NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN".as_slice(),
-        b"acgtacgtacgtacgtacgtacgtacgtacg".as_slice(),
-    ] {
-        cache.prefetch_match_word_ends(sequence);
+    for word in [key, key ^ 1, 0, u64::MAX >> 2] {
+        cache.prefetch_match_key(word, word);
+        let _ = cache.match_peek(word);
     }
     let got = cache.match_get(key, 15).flatten().unwrap();
     assert_eq!(

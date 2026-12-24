@@ -85,7 +85,8 @@ pub(super) fn build_bifrost_index_with_positions_threaded_impl(
     let h_kmers_ccov_sz = read_u64_le(&mut reader)? as usize;
     let mut h_kmers = Vec::with_capacity(if packed_graph { 0 } else { h_kmers_ccov_sz });
     let mut packed_h_words = Vec::with_capacity(if packed_graph { h_kmers_ccov_sz } else { 0 });
-    let mut h_kmer_map = (h_kmers_ccov_sz > 0).then(|| HashMap::with_capacity(h_kmers_ccov_sz));
+    let mut h_kmer_map = (h_kmers_ccov_sz > 0)
+        .then(|| HashMap::with_capacity_and_hasher(h_kmers_ccov_sz, KmerHash::default()));
     for id in 0..h_kmers_ccov_sz {
         let word = read_u64_le(&mut reader)?;
         let fwd = word.checked_shr((64 - 2 * k) as u32).unwrap_or(0);
@@ -176,9 +177,9 @@ pub(super) fn build_bifrost_index_with_positions_threaded_impl(
     let dlist_size = read_u64_le(&mut reader)?;
     let _dlist_overhang = read_u64_le(&mut reader)?;
     let mut dlist = if dlist_size > 0 {
-        HashSet::with_capacity(dlist_size as usize)
+        HashSet::with_capacity_and_hasher(dlist_size as usize, KmerHash::default())
     } else {
-        HashSet::new()
+        HashSet::default()
     };
     for _ in 0..dlist_size {
         let mut buf = [0u8; 8];
@@ -204,6 +205,9 @@ pub(super) fn build_bifrost_index_with_positions_threaded_impl(
     let node_count = read_u64_le(&mut reader)? as usize;
     let mut ec_blocks = EcBlocksBuilder::new(if store_ec_blocks { node_count } else { 0 });
     let mut flat_ec = FlatEcIndex::new(if store_ec_blocks { 0 } else { node_count });
+    if packed_graph && !store_ec_blocks && load_positional_info {
+        flat_ec.strands = Some(BlockStrands::default());
+    }
     // Only huge packed native references pay the bounded1MiB load-only hint.
     // Existing full-format and smaller-reference construction remain unchanged.
     if packed_graph && !store_ec_blocks && hmap_min_unitigs_sz >= (1 << 28) {
@@ -585,35 +589,13 @@ pub(super) fn build_bifrost_index_with_positions_threaded_impl(
         (minz_positions, minz_fingerprints)
     };
     let (onlist, deferred_names) = if defer_names {
-        let (data, names) = super::super::onlist::read_onlist_scanned(&mut reader)?;
-        (
-            data,
-            names
-                .map(|(start, count)| {
-                    reader.get_ref().try_clone().map(|file| {
-                        super::super::onlist::TranscriptNames::deferred(file, start, count)
-                    })
-                })
-                .transpose()?,
-        )
+        read_deferred_onlist(&mut reader)?
     } else {
         (read_onlist_with_lengths(&mut reader)?, None)
     };
 
-    let cache_id = loop {
-        let id = NEXT_CACHE_ID.load(Ordering::Relaxed);
-        let next = id
-            .checked_add(1)
-            .expect("index cache identity space exhausted");
-        if NEXT_CACHE_ID
-            .compare_exchange_weak(id, next, Ordering::Relaxed, Ordering::Relaxed)
-            .is_ok()
-        {
-            break id;
-        }
-    };
     Ok(BifrostIndex {
-        cache_id,
+        cache_id: next_cache_id(),
         index_version,
         k,
         g,
@@ -641,6 +623,7 @@ pub(super) fn build_bifrost_index_with_positions_threaded_impl(
         mphf,
         selective_fallback_kmers,
         onlist: onlist.onlist,
+        onlist_full: false,
         transcript_lengths: onlist.lengths,
         transcript_names: onlist.names,
         deferred_names,
@@ -648,6 +631,40 @@ pub(super) fn build_bifrost_index_with_positions_threaded_impl(
         shade_sequences: onlist.shade_sequences,
         use_shade: onlist.use_shade,
     })
+}
+
+/// Read the transcript table, leaving the names for later when nothing needs them.
+pub(super) fn read_deferred_onlist(
+    reader: &mut BufReader<File>,
+) -> Result<(
+    super::super::onlist::OnlistData,
+    Option<super::super::onlist::TranscriptNames>,
+)> {
+    let (data, names) = super::super::onlist::read_onlist_scanned(reader)?;
+    let names = names
+        .map(|(start, count)| {
+            reader
+                .get_ref()
+                .try_clone()
+                .map(|file| super::super::onlist::TranscriptNames::deferred(file, start, count))
+        })
+        .transpose()?;
+    Ok((data, names))
+}
+
+pub(super) fn next_cache_id() -> u64 {
+    loop {
+        let id = NEXT_CACHE_ID.load(Ordering::Relaxed);
+        let next = id
+            .checked_add(1)
+            .expect("index cache identity space exhausted");
+        if NEXT_CACHE_ID
+            .compare_exchange_weak(id, next, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+        {
+            return id;
+        }
+    }
 }
 
 // Own only decoded blocks. Payloads that already fit in the input buffer need

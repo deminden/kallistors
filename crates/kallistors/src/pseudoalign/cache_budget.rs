@@ -31,6 +31,17 @@ impl MatchCacheSize {
     /// Automatic budgets on 32-bit targets are capped at 1 GiB.
     pub const AUTO: Self = Self(0);
 
+    /// The automatic budget of a run that maps a repeated read only once and so
+    /// meets fewer k-mers again: 256 MiB for up to 8 workers, then doubling
+    /// with them. Explicit sizes stay as they are.
+    pub fn with_repeated_reads_reused(self, workers: usize) -> Self {
+        if self != Self::AUTO {
+            return self;
+        }
+        let tiers = workers.div_ceil(8).max(1).next_power_of_two() as u64;
+        Self(tiers.saturating_mul(256 * MIB))
+    }
+
     /// Explicit aggregate byte allowance, independent of worker count.
     pub fn from_bytes(bytes: u64) -> Result<Self> {
         if bytes < MATCH_CACHE_ENTRY_BYTES as u64 {
@@ -246,6 +257,12 @@ mod tests {
                 .allocation(2)
                 .is_err()
         );
+        for (workers, mib) in [(1, 256), (8, 256), (9, 512), (16, 512), (17, 1024)] {
+            let size = MatchCacheSize::AUTO.with_repeated_reads_reused(workers);
+            assert_eq!(size, MatchCacheSize::from_bytes(mib << 20).unwrap());
+        }
+        let explicit = MatchCacheSize::from_bytes(4096).unwrap();
+        assert_eq!(explicit.with_repeated_reads_reused(8), explicit);
         assert!(MatchCacheSize::from_bytes(u64::MAX).is_err());
         assert!(MatchCacheSize::AUTO.allocation(usize::MAX).is_err());
     }

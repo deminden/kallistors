@@ -1,5 +1,7 @@
 //! Utility helpers for kallistors.
 
+pub(crate) mod memory;
+
 /// Returns true if the sequence contains only A/C/G/T (case-insensitive).
 pub fn is_valid_dna(seq: &[u8]) -> bool {
     seq.iter()
@@ -93,6 +95,25 @@ fn nucleotide_comma_free_codon(codon: &[u8]) -> &'static [u8; 3] {
         (b'G', b'G', _) => b"TGG",
         _ => b"NNN",
     }
+}
+
+/// Ask the processor to load a value that is needed soon.
+#[inline(always)]
+pub(crate) fn prefetch<T>(value: &T) {
+    let pointer = std::ptr::from_ref(value).cast::<u8>();
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: PRFM is a hint. It neither writes nor retains the pointer.
+    unsafe {
+        std::arch::asm!("prfm pldl1keep, [{pointer}]", pointer = in(reg) pointer,
+            options(readonly, nostack, preserves_flags));
+    }
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: SSE is part of the x86-64 baseline and the address is valid.
+    unsafe {
+        std::arch::x86_64::_mm_prefetch(pointer.cast::<i8>(), std::arch::x86_64::_MM_HINT_T0);
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    let _ = pointer;
 }
 
 #[cfg(test)]

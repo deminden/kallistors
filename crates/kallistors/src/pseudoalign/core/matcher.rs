@@ -348,6 +348,8 @@ pub(crate) fn match_kmer_at_pos(
     let mut query_fingerprints = super::super::fingerprints::QueryFingerprintCache::default();
 
     let mut tried_tail_minimizer = false;
+    // One answer per k-mer, whichever marker asks.
+    let mut special = None;
     'min_outer: loop {
         let mut request_next_min = false;
         for (min_bytes, min_pos) in min_candidates.iter().copied() {
@@ -385,6 +387,8 @@ pub(crate) fn match_kmer_at_pos(
             if positions.is_empty() {
                 continue;
             }
+            index.prefetch_candidates(positions, false);
+            index.prefetch_candidates(positions, true);
             for &pos_id in positions {
                 let unitig_id_raw = (pos_id >> 32) as u32;
                 if unitig_id_raw == u32::MAX {
@@ -395,11 +399,8 @@ pub(crate) fn match_kmer_at_pos(
                     if !kallisto_bifrost_find && overcrowded && skip_overcrowded_minimizer {
                         continue;
                     }
-                    let special_uid = if kallisto_bifrost_find {
-                        special_unitig_for_kmer_raw(index, kmer)
-                    } else {
-                        special_unitig_for_kmer(index, kmer)
-                    };
+                    let special_uid =
+                        *special.get_or_insert_with(|| special_unitig_for_kmer(index, kmer));
                     if let Some(uid) = special_uid {
                         let used_revcomp = kmer_canon != kmer;
                         if (used_revcomp && !allow_rev) || (!used_revcomp && !allow_forward) {

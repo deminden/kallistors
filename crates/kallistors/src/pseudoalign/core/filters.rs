@@ -36,6 +36,9 @@ pub(crate) fn filter_ec_by_fragment_cow<'a>(
     best_match: MatchInfo,
     fragment_length: i64,
 ) -> Cow<'a, [u32]> {
+    if fragment_length > 0 && index.flat_ec.has_rooms() {
+        return filter_ec_by_room(index, ec, best_match, fragment_length);
+    }
     let Some(keep) = fragment_predicate(index, best_match, fragment_length) else {
         return ec;
     };
@@ -59,6 +62,77 @@ pub(crate) fn filter_ec_by_fragment_cow<'a>(
             Cow::Owned(filtered)
         }
     }
+}
+
+/// `filter_ec_by_fragment_cow` for an index with rooms instead of positions.
+fn filter_ec_by_room<'a>(
+    index: &BifrostIndex,
+    ec: Cow<'a, [u32]>,
+    best_match: MatchInfo,
+    fragment_length: i64,
+) -> Cow<'a, [u32]> {
+    let (unitig, at) = (best_match.unitig_id, best_match.unitig_pos);
+    let along = !best_match.used_revcomp;
+    let found = index
+        .flat_ec
+        .block_index_for_position(unitig, at)
+        .and_then(|block| {
+            let (lb, ub) = index.flat_ec.block_bounds(unitig, block)?;
+            let (members, rooms) = index.flat_ec.room_block(unitig, block, along)?;
+            let inside = if along {
+                ub as usize - 1 - at
+            } else {
+                at - lb as usize
+            };
+            let needed = fragment_length - (inside + best_match.read_pos) as i64;
+            Some((members, rooms, needed))
+        });
+    let Some((members, rooms, needed)) = found else {
+        return Cow::Borrowed(&[]);
+    };
+    if rooms.all(needed) {
+        if std::ptr::eq(ec.as_ref(), members) {
+            return ec;
+        }
+        return super::super::packed::filter(ec, members, |_| 255);
+    }
+    let keep = super::super::packed::places(members, |i| rooms.enough(i, needed));
+    super::super::packed::filter(ec, members, keep)
+}
+
+/// How far each transcript of block `at` goes on behind the block, for reads
+/// along the unitig and against it. `None` for one without a position.
+pub(crate) fn block_rooms<'a>(
+    blocks: &'a [crate::index::EcBlock],
+    at: usize,
+    unitig_len: usize,
+    k: usize,
+    transcript_lengths: &'a [u32],
+) -> impl Iterator<Item = [Option<i64>; 2]> + 'a {
+    let block = &blocks[at];
+    block.ec.iter().map(move |&tr| {
+        let len = i64::from(transcript_lengths.get(tr as usize).copied().unwrap_or(0));
+        [(block.ub - 1, false), (block.lb, true)].map(|(unitig_pos, used_revcomp)| {
+            let mut most = None;
+            // Visits all of them.
+            block_positions(block, tr)?.any(|raw| {
+                let place = map_transcript_position(
+                    blocks,
+                    tr,
+                    raw,
+                    unitig_pos as usize,
+                    0,
+                    used_revcomp,
+                    unitig_len,
+                    k,
+                );
+                let room = place.map(|(pos, forward)| if forward { len - pos } else { pos });
+                most = most.max(room);
+                false
+            });
+            most
+        })
+    })
 }
 
 fn fragment_predicate(
@@ -213,15 +287,7 @@ pub(crate) fn filter_ec_by_strand_cow<'a>(
     mode: StrandSpecific,
     is_first_read: bool,
 ) -> Cow<'a, [u32]> {
-    let Some(block) = index
-        .flat_ec
-        .owned_ec_blocks
-        .get(hit.unitig_id)
-        .and_then(|blocks| blocks.get(hit.block_idx))
-    else {
-        return ec;
-    };
-    let Some(positions) = block.positions.as_ref() else {
+    let Some((members, strands)) = index.flat_ec.strand_block(hit.unitig_id, hit.block_idx) else {
         return ec;
     };
     let target = match mode {
@@ -230,14 +296,19 @@ pub(crate) fn filter_ec_by_strand_cow<'a>(
     };
     // The common one-block answer is the annotation EC itself. Its ordinals
     // already identify the matching positions; no per-transcript search is needed.
-    let same_ec = std::ptr::eq(ec.as_ref(), block.ec.as_ref());
+    let same_ec = std::ptr::eq(ec.as_ref(), members);
+    let uniform = strands.uniform(members.len());
     if same_ec
-        && positions.len() == ec.len()
-        && let Some(sense) = positions.uniform_singleton_strand()
+        && let Some(sense) = uniform
+        && (((!hit.used_revcomp) == (sense == 1)) == target)
     {
-        if ((!hit.used_revcomp) == (sense == 1)) == target {
-            return ec;
-        }
+        return ec;
+    }
+    // One strand for the whole block, and the wrong one: transcripts of the
+    // block fail the test and others are never kept.
+    if let Some(sense) = uniform
+        && (((!hit.used_revcomp) == (sense == 1)) != target)
+    {
         return match ec {
             Cow::Borrowed(values) => Cow::Borrowed(&values[..0]),
             Cow::Owned(mut values) => {
@@ -247,6 +318,12 @@ pub(crate) fn filter_ec_by_strand_cow<'a>(
         };
     }
 
+    if super::super::packed::is_packed(members) {
+        let forward = (!hit.used_revcomp) == target;
+        return super::super::packed::filter(ec, members, |at| strands.lanes(at, forward));
+    }
+    let uniform = uniform.is_some();
+    // Both lists ascend, and most of the EC is usually in the block.
     let mut ordinal = 0;
     let mut keep = |tr: u32| {
         let idx = if same_ec {
@@ -254,12 +331,22 @@ pub(crate) fn filter_ec_by_strand_cow<'a>(
             ordinal += 1;
             idx
         } else {
-            let Ok(idx) = block.ec.binary_search(&tr) else {
+            if members.get(ordinal).is_some_and(|&member| member < tr) {
+                ordinal += 1;
+                if members.get(ordinal).is_some_and(|&member| member < tr) {
+                    ordinal += members[ordinal..].partition_point(|&member| member < tr);
+                }
+            }
+            if members.get(ordinal) != Some(&tr) {
                 return false;
-            };
-            idx
+            }
+            ordinal
         };
-        let sense = positions.strand_summary_at(idx).unwrap_or(2);
+        if uniform {
+            // The other strand returned above.
+            return true;
+        }
+        let sense = strands.at(idx).unwrap_or(2);
         sense == 2 || (((!hit.used_revcomp) == (sense == 1)) == target)
     };
     match ec {

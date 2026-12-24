@@ -12,7 +12,7 @@ fn same_ec(left: &[u32], right: &[u32]) -> bool {
 /// Positions ahead of a failed k-mer whose match-cache slots are hinted.
 /// After a miss the scanner tries `pos + 1`, `pos + 2`, ... until something
 /// matches, so these addresses are known before the probes that need them.
-const STREAK_PREFETCH: usize = 6;
+const STREAK_PREFETCH: usize = 12;
 
 /// Forward k-mer code of a position ahead of the scanner, rolled one base at
 /// a time while the prefetched positions advance consecutively.
@@ -58,7 +58,7 @@ impl AheadCursor {
         self.pos = target;
         self.codes = codes;
         if let Some((forward, reverse)) = codes {
-            cache.prefetch_match_key(forward, forward.min(reverse));
+            cache.prefetch_streak_key(forward, forward.min(reverse));
         }
     }
 }
@@ -123,6 +123,7 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
     // Ordinary reads only need to know whether an on-list exists. Counting every
     // transcript here would rescan the whole reference for every read.
     let dlist_onlist = index.onlist.as_deref();
+    let filter_onlist = dlist_onlist.filter(|_| !index.onlist_full);
     let mut any_dlist_kmer = false;
     let mut dlist_early_return = false;
     let mut append_dummy_hit = false;
@@ -130,6 +131,8 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
         initial: None,
         owned: &mut scratch.online_intersection,
         pairs: scratch.pairs.as_deref_mut(),
+        reuse: scratch.reuse.as_mut(),
+        pending: None,
     };
     let mut has_online_intersection = false;
     let mut last_online_block = None;
@@ -144,7 +147,7 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
     let negative_cache_enabled =
         dbg.is_none() && !options.investigation.any_enabled() && all_ascii_uppercase(seq);
     let mut kmer_cursor = KmerPairCursor::new(index.k);
-    let mut pos = 0usize;
+    let mut pos = std::mem::take(&mut scratch.first);
     let last_pos = seq.len() - index.k;
     let prefetch_streaks = !TRACE && !match_cache_disabled && cache.prefetch_match_capacity();
     let mut ahead = AheadCursor::new(index.k);
@@ -219,25 +222,34 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
                 });
             }
         }
-        let matched = if let Some(matched) = match_kmer_at_pos_fast_with_codes::<CACHED>(
-            index,
-            kmer,
-            read_fwd,
-            read_rev,
-            allow_forward_base,
-            allow_rev_base,
-            diff,
-            min_candidates,
-            cache,
-            true,
-            !in_backoff,
-            minimizer_cache_disabled,
-            match_cache_disabled || TRACE,
-            false,
-            negative_cache_enabled,
-        ) {
+        let absent = prefetch_streaks
+            && previous_miss.wrapping_add(1) == pos
+            && cache.known_absent(read_fwd.min(read_rev));
+        let matched = if absent {
+            None
+        } else {
+            match_kmer_at_pos_fast_with_codes::<CACHED>(
+                index,
+                kmer,
+                read_fwd,
+                read_rev,
+                allow_forward_base,
+                allow_rev_base,
+                diff,
+                min_candidates,
+                cache,
+                true,
+                !in_backoff,
+                minimizer_cache_disabled,
+                match_cache_disabled || TRACE,
+                false,
+                negative_cache_enabled,
+            )
+        };
+        let matched = if let Some(matched) = matched {
             matched
-        } else if !options.kallisto_strict
+        } else if !absent
+            && !options.kallisto_strict
             && !options.kallisto_enum
             && in_backoff
             && min_candidates.len() == 1
@@ -260,6 +272,16 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
                 && state.first_no_match.is_none()
             {
                 state.first_no_match = Some((pos, 0));
+            }
+            // After one absent k-mer the next is usually absent too. The filter
+            // proves that alone; such k-mers never enter the match cache.
+            if prefetch_streaks
+                && index.dlist.is_none()
+                && let Some(next) =
+                    cache.skip_absent(seq, (read_fwd, read_rev), pos + 1, last_pos + 1)
+            {
+                pos = next;
+                continue;
             }
             if prefetch_streaks {
                 // Read-only hints: lookups, insertions and order are unchanged.
@@ -302,6 +324,28 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
             }
             state.used_revcomp = used_revcomp;
         }
+        // Where the jump lands is known now. Request the next lookup's slot
+        // before the EC work below, which can take longer than the load.
+        let jump = if fallback_probe {
+            None
+        } else {
+            jump_distance_for_match(index, uid, block_idx, start, forward_strand)
+        };
+        let landing = jump.and_then(|dist| {
+            let next_pos = (pos + dist).min(last_pos);
+            let landing = encoded_kmer_at_or_after(seq, next_pos, index.k);
+            if prefetch_streaks
+                && let Some((at, (forward, reverse))) = landing
+                && let Some(&base) = seq.get(at + index.k)
+            {
+                let code = u64::from(crate::dna::BASE_CODES[base as usize] & 3);
+                let top = 2 * (index.k - 1);
+                let forward = ((forward << 2) | code) & (u64::MAX >> (62 - top));
+                let reverse = (reverse >> 2) | ((3 - code) << top);
+                cache.prefetch_match_key(forward, forward.min(reverse));
+            }
+            landing
+        });
         let mut accept_for_stream = true;
         // A relaxed probe can confirm a jump without constraining the online
         // fold. The final all-hit fold still sees it; keep those roles distinct.
@@ -329,7 +373,11 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
         }
         if accept_for_stream && !ec.is_empty() && last_online_block != Some((uid, block_idx)) {
             if has_online_intersection {
-                online_intersection.intersect(ec);
+                if COUNT_ONLY {
+                    online_intersection.intersect_later(ec);
+                } else {
+                    online_intersection.intersect(ec);
+                }
                 if online_intersection.is_empty() {
                     return Some(BorrowedReadEc::owned(ReadEc {
                         ec: Vec::new(),
@@ -363,16 +411,29 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
         };
         if COUNT_ONLY {
             if counted_diverged {
-                counted.push(index, hit);
+                counted.push(index, hit, online_intersection.reuse.as_deref_mut());
             } else if !accept_for_stream
                 && !ec.is_empty()
                 && last_online_block != Some((uid, block_idx))
             {
+                online_intersection.settle();
+                if online_intersection.is_empty() {
+                    return Some(BorrowedReadEc::owned(ReadEc {
+                        ec: Vec::new(),
+                        best_match,
+                        first_hit,
+                        hits,
+                        had_offlist: false,
+                        shade_union: Vec::new(),
+                        hard_reject_pair: true,
+                    }));
+                }
                 counted = super::super::count::FinalHitFold::from_online(
-                    online_intersection,
+                    online_intersection.initial,
+                    online_intersection.owned,
                     last_online_block,
                 );
-                counted.push(index, hit);
+                counted.push(index, hit, online_intersection.reuse.as_deref_mut());
                 counted_diverged = true;
             }
             if counted.rejected {
@@ -414,17 +475,35 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
         let mut jump_to: Option<usize> = None;
         let mut force_break = false;
         let mut synthetic_hit: Option<Hit> = None;
-        if let Some(dist) = jump_distance_for_match(index, uid, block_idx, start, forward_strand) {
+        if let Some(dist) = jump {
             let mut next_pos = pos + dist;
             if next_pos > last_pos {
                 next_pos = last_pos;
             }
             if next_pos > pos {
-                let Some((next_query_pos, next_codes)) =
-                    encoded_kmer_at_or_after(seq, next_pos, index.k)
-                else {
+                let Some((next_query_pos, next_codes)) = landing else {
                     break;
                 };
+                // A k-mer occurs once in the graph. If the read equals the
+                // matched unitig at the end of this block, a lookup could only
+                // return the same unitig and EC, which confirms the jump and
+                // adds no new constraint to a count.
+                if COUNT_ONLY && next_query_pos == next_pos && uid < index.unitig_count() {
+                    let step = next_pos - pos;
+                    let (at, code) = if forward_strand {
+                        (start + step, next_codes.0)
+                    } else {
+                        (start.wrapping_sub(step), next_codes.1)
+                    };
+                    let bases = &index.encoded_unitigs.unitig_bases;
+                    if bases.encode_kmer_at(uid, at, index.k) == Some(code) {
+                        if next_pos == last_pos {
+                            break;
+                        }
+                        pos = next_pos + 1;
+                        continue;
+                    }
+                }
                 let kmer_next = &seq[next_query_pos..next_query_pos + index.k];
                 let kmer_next_codes = Some(next_codes);
                 let mut next_hit = kmer_next_codes.and_then(|(next_fwd, next_rev)| {
@@ -580,7 +659,11 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
                                         && last_online_block != Some((uid3, block_idx3))
                                     {
                                         if has_online_intersection {
-                                            online_intersection.intersect(mid_ec);
+                                            if COUNT_ONLY {
+                                                online_intersection.intersect_later(mid_ec);
+                                            } else {
+                                                online_intersection.intersect(mid_ec);
+                                            }
                                             if online_intersection.is_empty() {
                                                 return Some(BorrowedReadEc::owned(ReadEc {
                                                     ec: Vec::new(),
@@ -742,15 +825,28 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
                 if let Some(hit) = synthetic_hit.take() {
                     if COUNT_ONLY {
                         if counted_diverged {
-                            counted.push(index, hit);
+                            counted.push(index, hit, online_intersection.reuse.as_deref_mut());
                         } else if last_online_block != Some((hit.unitig_id, hit.block_idx))
                             && !ec_slice(index, hit.unitig_id, hit.block_idx).is_empty()
                         {
+                            online_intersection.settle();
+                            if online_intersection.is_empty() {
+                                return Some(BorrowedReadEc::owned(ReadEc {
+                                    ec: Vec::new(),
+                                    best_match,
+                                    first_hit,
+                                    hits,
+                                    had_offlist: false,
+                                    shade_union: Vec::new(),
+                                    hard_reject_pair: true,
+                                }));
+                            }
                             counted = super::super::count::FinalHitFold::from_online(
-                                online_intersection,
+                                online_intersection.initial,
+                                online_intersection.owned,
                                 last_online_block,
                             );
-                            counted.push(index, hit);
+                            counted.push(index, hit, online_intersection.reuse.as_deref_mut());
                             counted_diverged = true;
                         }
                         if counted.rejected {
@@ -796,7 +892,8 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
     let mut last_block_idx = None;
     let mut found_nonempty = false;
     if COUNT_ONLY {
-        if counted.rejected {
+        online_intersection.settle();
+        if counted.rejected || (has_online_intersection && online_intersection.is_empty()) {
             return Some(BorrowedReadEc::owned(ReadEc {
                 ec: Vec::new(),
                 best_match,
@@ -811,9 +908,7 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
             && !append_dummy_hit
             && let Some(ec) = online_intersection.initial
             && !ec.is_empty()
-            && index
-                .onlist
-                .as_deref()
+            && filter_onlist
                 .is_none_or(|mask| ec.iter().all(|&id| mask.get(id as usize) == Some(&true)))
         {
             // Only index-owned slices may escape the worker scratch. This case
@@ -832,7 +927,25 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
             });
         }
         if counted_diverged {
-            current = counted.ec;
+            if let Some(ec) = counted.list
+                && !append_dummy_hit
+                && !ec.is_empty()
+                && filter_onlist.is_none()
+            {
+                return Some(BorrowedReadEc {
+                    borrowed: Some(ec),
+                    read: ReadEc {
+                        ec: Vec::new(),
+                        best_match,
+                        first_hit,
+                        hits,
+                        had_offlist: false,
+                        shade_union: Vec::new(),
+                        hard_reject_pair: false,
+                    },
+                });
+            }
+            current = counted.list.map_or(counted.owned, <[u32]>::to_vec);
         } else {
             current.extend_from_slice(online_intersection);
         }
@@ -903,7 +1016,13 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
     if current.is_empty() {
         return None;
     }
-    if let Some(onlist) = index.onlist.as_deref() {
+    // The dummy ID lies outside even a full on-list and must not survive.
+    let filter_onlist = if append_dummy_hit {
+        dlist_onlist
+    } else {
+        filter_onlist
+    };
+    if let Some(onlist) = filter_onlist {
         current.retain(|&t| (t as usize) < onlist.len() && onlist[t as usize]);
     }
     if current.is_empty() {

@@ -6,6 +6,8 @@ use super::{
 use crate::index::bifrost::MphfBatchKeys;
 use crate::pseudoalign::fingerprints::{self, DISABLED};
 use crate::timing::{self, Stage};
+use crate::util::memory::zeroed;
+use crate::util::prefetch;
 use rayon::prelude::*;
 use rdst::RadixSort;
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -116,11 +118,43 @@ impl LookupRecord {
         (self.high >> 20) as u16
     }
 }
-impl rdst::RadixKey for LookupRecord {
-    // Fill the leading radix byte: all46 key bits retain their order.
-    const LEVELS: usize = 6;
-    fn get_level(&self, level: usize) -> u8 {
-        ((self.key() << 2) >> (level * 8)) as u8
+/// Records of one input chunk, grouped by the high bits of their bucket. Input
+/// order is kept inside a group, so ordinals ascend.
+struct Grouped {
+    records: Vec<LookupRecord>,
+    ends: Vec<u32>,
+}
+impl Grouped {
+    /// Groups are at most this many, so that one group's states fit in L2.
+    const GROUP_BITS: u32 = 10;
+
+    /// Buckets per group, as a shift.
+    fn shift(buckets: usize) -> u32 {
+        (usize::BITS - buckets.saturating_sub(1).leading_zeros()).saturating_sub(Self::GROUP_BITS)
+    }
+    fn new(input: &[LookupRecord], shift: u32) -> Self {
+        let group = |record: &LookupRecord| record.bucket() >> shift;
+        let mut next = [0u32; (1 << Self::GROUP_BITS) + 1];
+        for record in input {
+            next[group(record) + 1] += 1;
+        }
+        for i in 1..next.len() {
+            next[i] += next[i - 1];
+        }
+        let mut records = vec![LookupRecord { low: 0, high: 0 }; input.len()];
+        for record in input {
+            let at = &mut next[group(record)];
+            records[*at as usize] = *record;
+            *at += 1;
+        }
+        Self {
+            records,
+            ends: next[..1 << Self::GROUP_BITS].to_vec(),
+        }
+    }
+    fn group(&self, group: usize) -> &[LookupRecord] {
+        let start = group.checked_sub(1).map_or(0, |before| self.ends[before]);
+        &self.records[start as usize..self.ends[group] as usize]
     }
 }
 #[derive(Clone, Copy)]
@@ -174,7 +208,7 @@ struct Builder<const W: bool> {
 impl<const W: bool> Builder<W> {
     fn new(buckets: usize, input: usize) -> Self {
         Self {
-            states: vec![0; buckets],
+            states: zeroed(buckets),
             events: Vec::with_capacity(input.saturating_sub(buckets).saturating_mul(2).min(input)),
         }
     }
@@ -308,29 +342,25 @@ fn merge_ordinary_chunks<const W: bool>(
     pool: &rayon::ThreadPool,
     builder: &mut Builder<W>,
     fingerprints: &[AtomicU16],
-    chunks: &[Vec<LookupRecord>],
+    chunks: &[Grouped],
     base: u32,
 ) {
-    let width = builder
-        .states
-        .len()
-        .div_ceil(pool.current_num_threads())
-        .max(1);
+    let shift = Grouped::shift(builder.states.len());
     let events: Vec<Vec<Event>> = pool.install(|| {
         builder
             .states
-            .par_chunks_mut(width)
+            .par_chunks_mut(1 << shift)
             .enumerate()
-            .map(|(owner, states)| {
-                let first = owner * width;
-                let end = first + states.len();
-                let mut events = Vec::new();
-                // Every source chunk is sorted by bucket, then original ordinal.
-                // Slice out this owner's range without rescanning other buckets.
-                for chunk in chunks {
-                    let lo = chunk.partition_point(|record| record.bucket() < first);
-                    let hi = lo + chunk[lo..].partition_point(|record| record.bucket() < end);
-                    for &record in &chunk[lo..hi] {
+            .with_min_len(8)
+            .fold(Vec::new, |mut events, (group, states)| {
+                let first = group << shift;
+                for (i, chunk) in chunks.iter().enumerate() {
+                    if let Some(ahead) = chunks.get(i + 1) {
+                        for record in ahead.group(group) {
+                            prefetch(&states[record.bucket() - first]);
+                        }
+                    }
+                    for &record in chunk.group(group) {
                         let bucket = record.bucket();
                         fingerprints::observe_serial(&fingerprints[bucket], record.fingerprint());
                         record_code_state::<W>(
@@ -360,7 +390,8 @@ fn ordinary_batch<const W: bool>(
 ) {
     let chunk_len =
         (positions.len() / (ctx.pool.current_num_threads() * 4).max(1)).max(LOAD_MIN_PAR_CHUNK);
-    let chunks: Vec<Vec<LookupRecord>> = ctx.pool.install(|| {
+    let shift = Grouped::shift(ctx.buckets);
+    let chunks: Vec<Grouped> = ctx.pool.install(|| {
         positions
             .par_chunks(chunk_len)
             .enumerate()
@@ -399,28 +430,11 @@ fn ordinary_batch<const W: bool>(
                         }
                     }
                 }
-                records
-                    .radix_sort_builder()
-                    .with_parallel(false)
-                    .with_single_threaded_tuner()
-                    .sort();
-                records
+                Grouped::new(&records, shift)
             })
             .collect()
     });
-    if ctx.pool.current_num_threads() > 1
-        && positions.len() >= LOAD_MIN_PAR_CHUNK * ctx.pool.current_num_threads()
-    {
-        merge_ordinary_chunks(ctx.pool, builder, fingerprints, &chunks, base);
-    } else {
-        for chunk in chunks {
-            for record in chunk {
-                let bucket = record.bucket();
-                fingerprints::observe_serial(&fingerprints[bucket], record.fingerprint());
-                builder.record_code(bucket, record.position(), base + record.local());
-            }
-        }
-    }
+    merge_ordinary_chunks(ctx.pool, builder, fingerprints, &chunks, base);
 }
 fn km_batch<const W: bool>(
     ctx: &Context<'_>,
@@ -433,7 +447,8 @@ fn km_batch<const W: bool>(
     debug_assert!(!W);
     let chunk_len =
         (positions.len() / (ctx.pool.current_num_threads() * 4).max(1)).max(LOAD_MIN_PAR_CHUNK);
-    let chunks: Vec<Vec<LookupRecord>> = ctx.pool.install(|| {
+    let shift = Grouped::shift(ctx.buckets);
+    let chunks: Vec<Grouped> = ctx.pool.install(|| {
         positions
             .par_chunks(chunk_len)
             .enumerate()
@@ -456,28 +471,11 @@ fn km_batch<const W: bool>(
                         ));
                     }
                 }
-                records
-                    .radix_sort_builder()
-                    .with_parallel(false)
-                    .with_single_threaded_tuner()
-                    .sort();
-                records
+                Grouped::new(&records, shift)
             })
             .collect()
     });
-    if ctx.pool.current_num_threads() > 1
-        && positions.len() >= LOAD_MIN_PAR_CHUNK * ctx.pool.current_num_threads()
-    {
-        merge_ordinary_chunks(ctx.pool, builder, fingerprints, &chunks, base);
-    } else {
-        for chunk in chunks {
-            for record in chunk {
-                let bucket = record.bucket();
-                fingerprints[bucket].store(DISABLED, Ordering::Relaxed);
-                builder.record_code(bucket, record.position(), base + record.local());
-            }
-        }
-    }
+    merge_ordinary_chunks(ctx.pool, builder, fingerprints, &chunks, base);
 }
 pub(super) fn build(
     ctx: Context<'_>,
@@ -507,41 +505,66 @@ fn build_layout<const W: bool>(
         .sum::<usize>()
         + specials.len();
     let mut builder = Builder::<W>::new(ctx.buckets, input);
-    let fingerprints: Vec<_> = (0..ctx.buckets).map(|_| AtomicU16::new(0)).collect();
-    let mut ordinal = 0u32;
-    let mut batch = Vec::with_capacity(LOAD_BATCH_POSITIONS);
-    let mut base = ordinal;
-    for bitmap in ordinary {
-        if ctx.encoded.unitig_bases.metadata.is_empty() {
-            ordinal += bitmap.len() as u32;
-            bitmap.retire();
-            continue;
-        }
-        let mut state = UnitigBlockState {
-            unitig_id: 0,
-            total_unitig_len: 0,
-            current_unitig_len: ctx.encoded.unitig_minimizer_count(0) as u64,
-        };
-        for position in bitmap.iter() {
-            advance_unitig_state(&mut state, ctx.encoded, u64::from(position));
-            let rel = u64::from(position) - state.total_unitig_len;
-            if batch.is_empty() {
-                base = ordinal;
-            }
-            batch.push(((state.unitig_id as u64) << 32) | rel);
-            ordinal += 1;
-            if batch.len() == LOAD_BATCH_POSITIONS {
-                ordinary_batch(&ctx, &mut builder, &fingerprints, &batch, base);
+    let fingerprints: Vec<AtomicU16> = zeroed(ctx.buckets);
+    // Walking the bitmap is serial, so do it one batch ahead of the lookups.
+    let (filled, batches) = crossbeam_channel::bounded::<(Vec<u64>, u32)>(0);
+    let (used, spare) = crossbeam_channel::unbounded::<Vec<u64>>();
+    let mut ordinal = std::thread::scope(|scope| {
+        let encoded = ctx.encoded;
+        let walker = scope.spawn(move || {
+            let mut ordinal = 0u32;
+            let next = || {
+                let mut batch = spare.try_recv().unwrap_or_default();
                 batch.clear();
+                batch.reserve(LOAD_BATCH_POSITIONS);
+                batch
+            };
+            let mut batch = next();
+            let mut base = 0;
+            for bitmap in ordinary {
+                if encoded.unitig_bases.metadata.is_empty() {
+                    ordinal += bitmap.len() as u32;
+                    bitmap.retire();
+                    continue;
+                }
+                let mut state = UnitigBlockState {
+                    unitig_id: 0,
+                    total_unitig_len: 0,
+                    current_unitig_len: encoded.unitig_minimizer_count(0) as u64,
+                };
+                for position in bitmap.iter() {
+                    advance_unitig_state(&mut state, encoded, u64::from(position));
+                    let rel = u64::from(position) - state.total_unitig_len;
+                    if batch.is_empty() {
+                        base = ordinal;
+                    }
+                    batch.push(((state.unitig_id as u64) << 32) | rel);
+                    ordinal += 1;
+                    if batch.len() == LOAD_BATCH_POSITIONS {
+                        let full = std::mem::replace(&mut batch, next());
+                        if filled.send((full, base)).is_err() {
+                            return ordinal;
+                        }
+                    }
+                }
+                bitmap.retire();
             }
-        }
-        if !batch.is_empty() {
+            if !batch.is_empty() {
+                let _ = filled.send((batch, base));
+            }
+            ordinal
+        });
+        for (batch, base) in batches {
             ordinary_batch(&ctx, &mut builder, &fingerprints, &batch, base);
-            batch.clear();
+            let _ = used.send(batch);
         }
-        bitmap.retire();
-    }
-    crate::index::scratch_pages::retire(batch);
+        drop(used);
+        match walker.join() {
+            Ok(ordinal) => ordinal,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    });
+    let mut base = ordinal;
     let mut batch = Vec::with_capacity(LOAD_BATCH_POSITIONS);
     for bitmap in km {
         for position in bitmap.iter() {
@@ -590,20 +613,20 @@ mod tests {
         }
         radix_records.reverse();
         radix_events.reverse();
-        let mut expected: Vec<_> = radix_records.iter().map(|record| record.key()).collect();
-        expected.sort_unstable();
-        radix_records
-            .radix_sort_builder()
-            .with_parallel(false)
-            .with_single_threaded_tuner()
-            .sort();
-        assert_eq!(
-            radix_records
-                .iter()
-                .map(|record| record.key())
-                .collect::<Vec<_>>(),
-            expected
-        );
+        let shift = Grouped::shift(ORD_LIMIT);
+        let grouped = Grouped::new(&radix_records, shift);
+        for group in 0..1 << Grouped::GROUP_BITS {
+            assert!(
+                grouped
+                    .group(group)
+                    .iter()
+                    .map(|record| record.key())
+                    .eq(radix_records
+                        .iter()
+                        .map(|record| record.key())
+                        .filter(|key| (key >> LOCAL_BITS) as usize >> shift == group))
+            );
+        }
         let mut expected: Vec<_> = radix_events.iter().map(|event| event.key).collect();
         expected.sort_unstable();
         radix_events
@@ -712,9 +735,9 @@ mod tests {
             for fp in [&serial_fp, &parallel_fp] {
                 fp[4].store(DISABLED, Ordering::Relaxed);
             }
-            let chunks: Vec<Vec<LookupRecord>> = (0..3)
+            let chunks: Vec<Grouped> = (0..3)
                 .map(|chunk| {
-                    let mut records: Vec<_> = (0..128)
+                    let records: Vec<_> = (0..128)
                         .map(|i| {
                             LookupRecord::new(
                                 (i * 7 % 17) as u32,
@@ -724,13 +747,12 @@ mod tests {
                             )
                         })
                         .collect();
-                    records.sort_unstable_by_key(|record| record.key());
-                    records
+                    Grouped::new(&records, Grouped::shift(17))
                 })
                 .collect();
             for base in [37, 1000] {
                 for chunk in &chunks {
-                    for &record in chunk {
+                    for &record in &chunk.records {
                         fingerprints::observe_serial(
                             &serial_fp[record.bucket()],
                             record.fingerprint(),

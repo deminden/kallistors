@@ -3,6 +3,7 @@
 use super::*;
 
 #[derive(Clone, Copy)]
+#[repr(C)]
 pub(super) struct CompactEcBlock {
     pub(super) lb: u32,
     pub(super) ub: u32,
@@ -16,6 +17,89 @@ pub(super) struct WideEcBlock {
     pub(super) ub: u32,
     pub(super) ec_start: usize,
     pub(super) ec_end: usize,
+}
+
+/// What mapping reads about a graph node: where its bases are and its EC
+/// blocks. One cache line holds two nodes.
+#[derive(Clone, Copy, Default)]
+#[repr(C, align(32))]
+pub(crate) struct Node {
+    /// As in `SequenceMetadata::InlineShort`; zero for nodes of one k-mer.
+    pub(super) bases: u64,
+    /// The first block's number among all blocks.
+    first: u32,
+    /// The number of blocks if there are at most two, otherwise two more than
+    /// the place in `FlatEcBlocks` that has their number and all but two.
+    rest: u32,
+    /// The first two blocks, packed as in `FlatEcBlocks`.
+    blocks: [u64; 2],
+}
+
+impl Node {
+    /// `values` collects blocks beyond the second.
+    pub(super) fn new(bases: u64, first: usize, blocks: &[u64], values: &mut Vec<u64>) -> Self {
+        let mut inline = [0; 2];
+        for (inline, &block) in inline.iter_mut().zip(blocks) {
+            *inline = block;
+        }
+        let rest = if blocks.len() <= 2 {
+            blocks.len()
+        } else {
+            let start = values.len();
+            values.push(blocks.len() as u64);
+            values.extend_from_slice(&blocks[2..]);
+            start + 3
+        };
+        let narrow = |value| u32::try_from(value).expect("block number");
+        Self {
+            bases,
+            first: narrow(first),
+            rest: narrow(rest),
+            blocks: inline,
+        }
+    }
+
+    #[inline]
+    fn count(&self, values: &FlatEcBlocks) -> usize {
+        match (self.rest, values) {
+            (0..=2, _) => self.rest as usize,
+            (rest, FlatEcBlocks::Compact { values, .. }) => values[rest as usize - 3] as usize,
+            _ => 0,
+        }
+    }
+
+    #[inline]
+    fn block(&self, at: usize, all: &FlatEcBlocks) -> Option<WideEcBlock> {
+        let FlatEcBlocks::Compact { values, overflow } = all else {
+            return None;
+        };
+        let packed = match self.blocks.get(at) {
+            Some(&packed) => (at < self.rest as usize).then_some(packed)?,
+            None if at < self.count(all) => values[self.rest as usize - 4 + at],
+            None => return None,
+        };
+        unpack_block(packed, overflow)
+    }
+}
+
+#[inline]
+fn unpack_block(packed: u64, overflow: &[CompactEcBlock]) -> Option<WideEcBlock> {
+    if packed >> 63 != 0 {
+        let b = overflow.get((packed & !(1u64 << 63)) as usize)?;
+        return Some(WideEcBlock {
+            lb: b.lb,
+            ub: b.ub,
+            ec_start: b.ec_start as usize,
+            ec_end: b.ec_end as usize,
+        });
+    }
+    let start = ((packed >> 24) & ((1 << 26) - 1)) as usize;
+    Some(WideEcBlock {
+        lb: (packed & 4095) as u32,
+        ub: ((packed >> 12) & 4095) as u32,
+        ec_start: start,
+        ec_end: start + ((packed >> 50) & 8191) as usize,
+    })
 }
 
 pub(super) enum FlatEcBlocks {
@@ -90,27 +174,156 @@ impl FlatEcBlocks {
     #[inline]
     pub(super) fn get(&self, index: usize) -> Option<WideEcBlock> {
         match self {
-            Self::Compact { values, overflow } => {
-                let &packed = values.get(index)?;
-                if packed >> 63 != 0 {
-                    let b = overflow.get((packed & !(1u64 << 63)) as usize)?;
-                    Some(WideEcBlock {
-                        lb: b.lb,
-                        ub: b.ub,
-                        ec_start: b.ec_start as usize,
-                        ec_end: b.ec_end as usize,
-                    })
-                } else {
-                    let start = ((packed >> 24) & ((1 << 26) - 1)) as usize;
-                    Some(WideEcBlock {
-                        lb: (packed & 4095) as u32,
-                        ub: ((packed >> 12) & 4095) as u32,
-                        ec_start: start,
-                        ec_end: start + ((packed >> 50) & 8191) as usize,
-                    })
-                }
-            }
+            Self::Compact { values, overflow } => unpack_block(*values.get(index)?, overflow),
             Self::Wide(values) => values.get(index).copied(),
+        }
+    }
+}
+
+/// The strand of each transcript on the unitig, for the blocks of a flat index.
+/// Strand filters need no more of the positions. The lists are packed.
+#[derive(Default)]
+pub(super) struct BlockStrands {
+    /// Per block: one strand for all, or `MIXED` plus a start in `codes`.
+    pub(super) blocks: Vec<u32>,
+    /// For each group of a packed list, the transcripts that a filter for the
+    /// forward strand keeps and, above them, those for the reverse strand.
+    /// Transcripts without a strand pass both.
+    pub(super) codes: Vec<u16>,
+}
+/// Of a transcript without a strand; reverse is 0 and forward 1.
+const NO_STRAND: u32 = 2;
+const MIXED: u32 = 2;
+
+impl BlockStrands {
+    fn push(&mut self, positions: Option<&crate::index::PositionSets>, list: &[u32]) {
+        let transcripts = list.len();
+        let summary = |i| {
+            positions
+                .and_then(|positions| positions.strand_summary_at(i))
+                .map_or(NO_STRAND, u32::from)
+        };
+        let first = (transcripts != 0).then(|| summary(0));
+        if let Some(first @ 0..=1) = first
+            && (1..transcripts).all(|i| summary(i) == first)
+        {
+            self.blocks.push(first);
+            return;
+        }
+        let start = u32::try_from(self.codes.len()).expect("strand code offset");
+        self.blocks
+            .push(start.checked_add(MIXED).expect("strand code offset"));
+        let mut group = None;
+        for (i, transcript) in list.iter().enumerate() {
+            if group != Some(transcript / 8) {
+                group = Some(transcript / 8);
+                self.codes.push(0);
+            }
+            let lane = 1 << (transcript % 8);
+            let (forward, reverse) = (summary(i) != 0, summary(i) != 1);
+            *self.codes.last_mut().expect("a group") |=
+                (u16::from(forward) * lane) | ((u16::from(reverse) * lane) << 8);
+        }
+    }
+}
+
+/// For fragment filters, how far each transcript of a block goes on behind it.
+///
+/// A single read is kept for a transcript if a fragment that starts with the
+/// read ends inside the transcript. The end lies in the direction of the read,
+/// so a block has two rooms per transcript: one for reads along the unitig,
+/// from the last k-mer of the block on, and one for the others, from its first
+/// k-mer on. Any other place in the block only adds the distance.
+#[derive(Default)]
+pub(super) struct BlockRooms {
+    pub(super) blocks: Vec<BlockRoom>,
+    /// `[along, against]` for each transcript, by `room_code`.
+    pub(super) values: Vec<[u16; 2]>,
+}
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub(super) struct BlockRoom {
+    /// First of `values`.
+    pub(super) start: u32,
+    /// The smallest of the block.
+    pub(super) least: [u16; 2],
+}
+
+/// Rooms from here on are not told apart.
+pub(crate) const MOST_ROOM: i64 = u16::MAX as i64 - 1;
+
+/// Zero for a transcript without a position, else one more than the room.
+pub(super) fn room_code(room: Option<i64>) -> Option<u16> {
+    match room {
+        None => Some(0),
+        Some(..0) => None,
+        Some(room) => Some(room.min(MOST_ROOM) as u16 + 1),
+    }
+}
+
+/// The rooms of a block's transcripts for one direction.
+#[derive(Clone, Copy)]
+pub(crate) struct Rooms<'a> {
+    values: &'a [[u16; 2]],
+    least: u16,
+    side: usize,
+}
+
+impl Rooms<'_> {
+    /// Whether all transcripts have at least this room.
+    #[inline]
+    pub(crate) fn all(self, room: i64) -> bool {
+        self.least != 0 && i64::from(self.least) > room
+    }
+    /// Whether transcript `i` of the block has at least this room.
+    #[inline]
+    pub(crate) fn enough(self, i: usize, room: i64) -> bool {
+        let code = self.values[i][self.side];
+        code != 0 && i64::from(code) > room
+    }
+}
+
+/// The strands of one block.
+#[derive(Clone, Copy)]
+pub(crate) enum Strands<'a> {
+    Positions(&'a crate::index::PositionSets),
+    Uniform(u8),
+    Packed(&'a [u16]),
+}
+
+impl Strands<'_> {
+    /// The strand of all `transcripts` of the block, if it is one.
+    #[inline]
+    pub(crate) fn uniform(self, transcripts: usize) -> Option<u8> {
+        match self {
+            Self::Positions(positions) if positions.len() == transcripts => {
+                positions.uniform_strand()
+            }
+            Self::Uniform(strand) => Some(strand),
+            _ => None,
+        }
+    }
+    /// The strand of transcript `i` of the block.
+    #[inline]
+    pub(crate) fn at(self, i: usize) -> Option<u8> {
+        match self {
+            Self::Positions(positions) => positions.strand_summary_at(i),
+            Self::Uniform(strand) => Some(strand),
+            Self::Packed(_) => None,
+        }
+    }
+    /// The transcripts of group `at` of a packed list that a filter for the
+    /// forward or the reverse strand keeps.
+    #[inline]
+    pub(crate) fn lanes(self, at: usize, forward: bool) -> u32 {
+        match self {
+            Self::Packed(codes) => {
+                let code = codes.get(at).copied().unwrap_or(0);
+                u32::from(if forward { code & 255 } else { code >> 8 })
+            }
+            // The other strand was dealt with before.
+            _ => 255,
         }
     }
 }
@@ -122,6 +335,11 @@ pub(crate) struct FlatEcIndex {
     pub(super) ec_values: Vec<u32>,
     pub(super) last_ec: std::ops::Range<usize>,
     pub(super) ec_intern_cache: Vec<std::ops::Range<usize>>,
+    pub(super) strands: Option<BlockStrands>,
+    pub(super) rooms: Option<BlockRooms>,
+    /// Replaces `unitig_block_offsets`; `blocks` then only has the blocks
+    /// that do not fit.
+    pub(super) nodes: Option<std::sync::Arc<Vec<Node>>>,
 }
 
 impl FlatEcIndex {
@@ -135,7 +353,61 @@ impl FlatEcIndex {
             ec_values: Vec::new(),
             last_ec: 0..0,
             ec_intern_cache: Vec::new(),
+            strands: None,
+            rooms: None,
+            nodes: None,
         }
+    }
+
+    /// A block's transcripts and their strands, if the index has them.
+    #[inline]
+    pub(crate) fn strand_block(
+        &self,
+        unitig: usize,
+        block: usize,
+    ) -> Option<(&[u32], Strands<'_>)> {
+        if !self.owned_ec_blocks.is_empty() {
+            let block = self.owned_ec_blocks.get(unitig)?.get(block)?;
+            return Some((&block.ec, Strands::Positions(block.positions.as_ref()?)));
+        }
+        let strands = self.strands.as_ref()?;
+        let first = match &self.nodes {
+            Some(nodes) => nodes.get(unitig)?.first as usize,
+            None => self.unitig_block_offsets.value_at(unitig)?,
+        };
+        let at = first + block;
+        let strand = match *strands.blocks.get(at)? {
+            strand @ 0..MIXED => Strands::Uniform(strand as u8),
+            start => Strands::Packed(strands.codes.get((start - MIXED) as usize..)?),
+        };
+        Some((self.ec(unitig, block), strand))
+    }
+
+    /// A block's transcripts and their rooms for reads along the unitig or
+    /// against it, if the index has them.
+    #[inline]
+    pub(crate) fn room_block(
+        &self,
+        unitig: usize,
+        block: usize,
+        along: bool,
+    ) -> Option<(&[u32], Rooms<'_>)> {
+        let rooms = self.rooms.as_ref()?;
+        let first = self.nodes.as_ref()?.get(unitig)?.first as usize;
+        let room = rooms.blocks.get(first + block)?;
+        let side = usize::from(!along);
+        let found = Rooms {
+            values: rooms.values.get(room.start as usize..)?,
+            least: room.least[side],
+            side,
+        };
+        Some((self.ec(unitig, block), found))
+    }
+
+    /// Whether fragments can be filtered without the positions.
+    #[inline]
+    pub(crate) fn has_rooms(&self) -> bool {
+        self.rooms.is_some()
     }
 
     pub(super) fn finish_ec_block(&mut self, lb: u32, ub: u32, start: usize) {
@@ -216,6 +488,9 @@ impl FlatEcIndex {
             let start = self.ec_values.len();
             self.ec_values.extend_from_slice(&block.ec);
             self.finish_ec_block(block.lb, block.ub, start);
+            if let Some(strands) = &mut self.strands {
+                strands.push(block.positions.as_ref(), &block.ec);
+            }
         }
         self.unitig_block_offsets.push(self.blocks.len());
     }
@@ -238,16 +513,27 @@ impl FlatEcIndex {
             }
             return None;
         }
-        let start = self.unitig_block_offsets.value_at(unitig_id)?;
-        let end = self
-            .unitig_block_offsets
-            .value_at(unitig_id.checked_add(1)?)?;
+        let node = match &self.nodes {
+            Some(nodes) => Some(nodes.get(unitig_id)?),
+            None => None,
+        };
+        let (start, end) = match node {
+            Some(node) => (0, node.count(&self.blocks)),
+            None => (
+                self.unitig_block_offsets.value_at(unitig_id)?,
+                self.unitig_block_offsets
+                    .value_at(unitig_id.checked_add(1)?)?,
+            ),
+        };
         let pos = pos as u32;
         let mut lo = start;
         let mut hi = end;
         while lo < hi {
             let mid = (lo + hi) / 2;
-            let block = self.blocks.get(mid)?;
+            let block = match node {
+                Some(node) => node.block(mid, &self.blocks)?,
+                None => self.blocks.get(mid)?,
+            };
             if pos < block.lb {
                 hi = mid;
             } else if pos >= block.ub {
@@ -259,22 +545,97 @@ impl FlatEcIndex {
         None
     }
 
+    #[inline(always)]
     pub(crate) fn ec(&self, unitig_id: usize, block_idx: usize) -> &[u32] {
         if !self.owned_ec_blocks.is_empty() {
             return &self.owned_ec_blocks[unitig_id][block_idx].ec;
         }
-        let global_idx = self
-            .unitig_block_offsets
-            .value_at(unitig_id)
-            .expect("valid unitig")
-            + block_idx;
-        let block = self.blocks.get(global_idx).expect("valid EC block");
+        let block = if let Some(nodes) = &self.nodes {
+            nodes[unitig_id].block(block_idx, &self.blocks)
+        } else {
+            let first = self.unitig_block_offsets.value_at(unitig_id);
+            self.blocks.get(first.expect("valid unitig") + block_idx)
+        };
+        let block = block.expect("valid EC block");
         &self.ec_values[block.ec_start..block.ec_end]
+    }
+
+    /// Request a unitig's block range.
+    #[inline]
+    pub(super) fn prefetch_offsets(&self, unitig_id: usize) {
+        if !self.owned_ec_blocks.is_empty() {
+            return self.owned_ec_blocks.prefetch_row(unitig_id);
+        }
+        if let Some(nodes) = &self.nodes {
+            if let Some(node) = nodes.get(unitig_id) {
+                crate::util::prefetch(node);
+            }
+            return;
+        }
+        if let MinzOffsets::Compact(offsets) = &self.unitig_block_offsets
+            && let Some(offset) = offsets.get(unitig_id)
+        {
+            crate::util::prefetch(offset);
+        }
+    }
+
+    /// Request one block record.
+    #[inline]
+    pub(crate) fn prefetch_block(&self, unitig_id: usize, block_idx: usize) {
+        if !self.owned_ec_blocks.is_empty() {
+            let blocks = self.owned_ec_blocks.get(unitig_id);
+            if let Some(block) = blocks.and_then(|blocks| blocks.get(block_idx)) {
+                crate::util::prefetch(block);
+            }
+            return;
+        }
+        if let Some(start) = self.unitig_block_offsets.value_at(unitig_id)
+            && let FlatEcBlocks::Compact { values, .. } = &self.blocks
+            && let Some(block) = values.get(start + block_idx)
+        {
+            crate::util::prefetch(block);
+        }
+    }
+
+    /// Whether `prefetch_offsets` already gets a node's first blocks.
+    #[inline]
+    pub(crate) fn blocks_in_nodes(&self) -> bool {
+        self.nodes.is_some()
+    }
+
+    /// Request a block's transcripts; returns its bounds.
+    #[inline]
+    pub(crate) fn prefetch_ec(&self, unitig_id: usize, block_idx: usize) -> Option<(u32, u32)> {
+        if !self.owned_ec_blocks.is_empty() {
+            let block = self.owned_ec_blocks.get(unitig_id)?.get(block_idx)?;
+            if let Some(first) = block.ec.first() {
+                crate::util::prefetch(first);
+            }
+            if let Some(positions) = &block.positions {
+                positions.prefetch();
+            }
+            return Some((block.lb, block.ub));
+        }
+        let block = match &self.nodes {
+            Some(nodes) => nodes.get(unitig_id)?.block(block_idx, &self.blocks)?,
+            None => {
+                let start = self.unitig_block_offsets.value_at(unitig_id)?;
+                self.blocks.get(start + block_idx)?
+            }
+        };
+        if let Some(first) = self.ec_values.get(block.ec_start) {
+            crate::util::prefetch(first);
+        }
+        Some((block.lb, block.ub))
     }
 
     pub(crate) fn block_bounds(&self, unitig_id: usize, block_idx: usize) -> Option<(u32, u32)> {
         if !self.owned_ec_blocks.is_empty() {
             let block = self.owned_ec_blocks.get(unitig_id)?.get(block_idx)?;
+            return Some((block.lb, block.ub));
+        }
+        if let Some(nodes) = &self.nodes {
+            let block = nodes.get(unitig_id)?.block(block_idx, &self.blocks)?;
             return Some((block.lb, block.ub));
         }
         let start = self.unitig_block_offsets.value_at(unitig_id)?;
@@ -291,8 +652,8 @@ impl FlatEcIndex {
 }
 
 pub(crate) struct SelectiveFallbackKmerIndex {
-    pub(super) entries: HashMap<u64, (usize, u64)>,
-    pub(super) duplicates: HashMap<u64, Vec<(usize, u64)>>,
+    pub(super) entries: HashMap<u64, (usize, u64), KmerHash>,
+    pub(super) duplicates: HashMap<u64, Vec<(usize, u64)>, KmerHash>,
 }
 
 impl SelectiveFallbackKmerIndex {
@@ -301,8 +662,8 @@ impl SelectiveFallbackKmerIndex {
         capacity: usize,
     ) -> Self {
         let mut result = Self {
-            entries: HashMap::with_capacity(capacity),
-            duplicates: HashMap::new(),
+            entries: HashMap::with_capacity_and_hasher(capacity, KmerHash::default()),
+            duplicates: HashMap::default(),
         };
         for (id, fwd, rev) in codes {
             let key = fwd.min(rev);
@@ -573,6 +934,7 @@ impl MinzPositionIndex {
         }
     }
 
+    #[inline(always)]
     pub fn get(&self, idx: usize) -> &[u64] {
         if let Some(entries) = &self.inline {
             debug_assert!(!self.inline_building);

@@ -549,6 +549,50 @@ impl BooPhf {
         Ok(phf)
     }
 
+    /// Request the word that `lookup` reads first for this key.
+    #[inline]
+    pub(crate) fn prefetch_first_level(&self, key: &[u8; 8]) {
+        if let Some(level) = self.levels.first()
+            && level.hash_domain != 0
+        {
+            let bucket = level.bucket_for_hash(minimizer_hash(key, 0) ^ 0xAAAAAAAA55555555);
+            let word = (bucket >> 6) as usize;
+            if let Some(word) = level.bitset.ranked_words.get(word) {
+                crate::util::prefetch(word);
+            }
+        }
+    }
+
+    /// The rank if the first level has the key. Otherwise requests the word
+    /// that `lookup` reads for it next.
+    #[inline]
+    pub(crate) fn lookup_first_level(&self, key: &[u8; 8]) -> Option<u64> {
+        let levels = self
+            .levels
+            .get(..self.nb_levels.saturating_sub(1).max(0) as usize)?;
+        let hash = minimizer_hash(key, 0);
+        let seed = hash ^ 0xAAAAAAAA55555555;
+        let rank = levels.first().and_then(|level| {
+            if self.absolute_levels {
+                level.rank_for_hash::<true, true>(seed)
+            } else if self.compact_levels {
+                level.rank_for_hash::<true, false>(seed)
+            } else {
+                level.rank_for_hash::<false, false>(seed)
+            }
+        });
+        if rank.is_none()
+            && let Some(level) = levels.get(1)
+            && level.hash_domain != 0
+        {
+            let word = level.bucket_for_hash(hash ^ 0x33333333CCCCCCCC) >> 6;
+            if let Some(word) = level.bitset.ranked_words.get(word as usize) {
+                crate::util::prefetch(word);
+            }
+        }
+        rank
+    }
+
     /// Return a candidate bucket rank, not a membership proof. Keys absent
     /// from the construction set can still hit a level; callers must verify
     /// the corresponding sequence before accepting a mapping.

@@ -5,7 +5,7 @@
 
 mod count;
 mod fast;
-pub(crate) use fast::ScopedEcPairs;
+pub(crate) use fast::{Reuse, ScopedEcPairs, SeenReads};
 mod filters;
 mod local;
 mod matcher;
@@ -24,10 +24,12 @@ pub(super) use read::{
 };
 pub(crate) use runtime::reset_thread_local_caches;
 pub(super) use runtime::{
-    KmerFilter, MatchCacheBudgetScope, SharedMatchTable, ensure_cache_context, fast_path_enabled,
-    with_mphf_lookup_cache,
+    FilterBlock, KmerFilter, MatchCacheBudgetScope, SharedMatchTable, ensure_cache_context,
+    fast_path_enabled, packed_lists_allowed, with_mphf_lookup_cache,
 };
 
-pub(crate) use filters::filter_ec_by_fragment_and_strand_cow;
+pub(crate) use filters::{block_rooms, filter_ec_by_fragment_and_strand_cow};
 
-pub(crate) use fast::{try_paired_counting_batch, try_single_counting_batch};
+pub(crate) use fast::{
+    paired_counting_batch_supported, try_paired_counting_batch, try_single_counting_batch,
+};

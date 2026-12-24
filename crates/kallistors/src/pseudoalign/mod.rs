@@ -24,10 +24,12 @@ mod core;
 mod debug;
 mod diagnostics;
 mod ec;
+mod ec_blocks;
 mod fingerprints;
 mod io;
 mod minimizers;
 mod onlist;
+mod packed;
 mod paired;
 mod paired_counting;
 mod session;
@@ -43,7 +45,8 @@ pub use bifrost::{
     build_bifrost_index_quant_packed_threaded, build_bifrost_index_quant_threaded,
     build_bifrost_index_threaded, build_bifrost_index_with_kmer_pos,
     build_bifrost_index_with_kmer_pos_threaded, build_bifrost_index_with_positions,
-    build_bifrost_index_with_positions_threaded,
+    build_bifrost_index_with_positions_threaded, fast_tables_path, load_with_fast_tables,
+    write_fast_tables,
 };
 pub use core::local_kmer_hits;
 use core::{
@@ -354,6 +357,7 @@ pub fn ec_for_sequence_bifrost_counting<'index>(
     strand: Strand,
     options: PseudoalignOptions,
 ) -> Option<std::borrow::Cow<'index, [u32]>> {
+    index.assert_plain_lists();
     if !counting_filters_supported(index, options) {
         return ec_for_sequence_bifrost(index, seq, strand, options).map(std::borrow::Cow::Owned);
     }
@@ -454,6 +458,9 @@ pub struct PseudoalignOptions {
     pub fragment_length_samples: usize,
     /// Aggregate exact-match cache allowance for bulk mapping workers.
     pub match_cache_size: MatchCacheSize,
+    /// Count a read that repeats an earlier one like that one, without
+    /// mapping it again. Reads are compared by 64 bits of a hash.
+    pub reuse_repeated_reads: bool,
     pub investigation: InvestigationOptions,
 }
 
@@ -478,6 +485,7 @@ impl Default for PseudoalignOptions {
             max_bias: 1_000_000,
             fragment_length_samples: 10_000,
             match_cache_size: MatchCacheSize::AUTO,
+            reuse_repeated_reads: false,
             investigation: InvestigationOptions::default(),
         }
     }

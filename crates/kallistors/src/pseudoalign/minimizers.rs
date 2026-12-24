@@ -367,7 +367,11 @@ impl PrimaryMinimizerCursor {
     }
 }
 
-fn minimizers_31_23(forward: u64, reverse: u64, out: &mut Vec<([u8; 8], usize)>) -> bool {
+pub(super) fn minimizers_31_23(
+    forward: u64,
+    reverse: u64,
+    out: &mut Vec<([u8; 8], usize)>,
+) -> bool {
     const MASK: u64 = (1u64 << 46) - 1;
     let mut rolling =
         RepHashWindow::from_encoded((forward >> 14) & MASK, (reverse >> 2) & MASK, 23);

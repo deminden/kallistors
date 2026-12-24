@@ -28,7 +28,15 @@ const ALL_SINGLE: usize = if usize::BITS > 32 {
 } else {
     0
 };
-const LAYOUT: usize = WIDE | NARROW | MEDIUM | INLINE | ALL_SINGLE;
+// Every transcript of an allocated arena lies on one strand of the unitig, all
+// forward or all reverse. Strand filters then decide the block as a whole.
+const FORWARD: usize = if usize::BITS > 32 {
+    1usize << (usize::BITS - 6)
+} else {
+    0
+};
+const REVERSE: usize = FORWARD >> 1;
+const LAYOUT: usize = WIDE | NARROW | MEDIUM | INLINE | ALL_SINGLE | FORWARD | REVERSE;
 const INDIRECT: u64 = 1u64 << 63;
 
 pub(crate) enum PositionSetRef<'a> {
@@ -78,7 +86,7 @@ impl PositionSets {
                 3 => Box::new([next(), next(), next(), 0]),
                 _ => unreachable!(),
             };
-            return Self { groups, data };
+            return Self { groups, data }.mark_strand();
         }
         let flags = if ALL_SINGLE != 0 {
             0
@@ -144,6 +152,7 @@ impl PositionSets {
             groups: groups | layout | ALL_SINGLE,
             data,
         }
+        .mark_strand()
     }
 
     // The payload occupies at most48 bits; the arity tag is above it and
@@ -289,6 +298,43 @@ impl PositionSets {
                 },
             data,
         }
+        .mark_strand()
+    }
+
+    /// Record the common strand of a new allocated arena, if it has one.
+    fn mark_strand(mut self) -> Self {
+        let groups = self.len();
+        if FORWARD == 0 || groups == 0 {
+            return self;
+        }
+        let first = self.strand_summary_allocated(0, groups);
+        let uniform = if self.groups & ALL_SINGLE != 0 && self.groups & WIDE == 0 {
+            self.allocated_uniform_singleton_strand().is_some()
+        } else {
+            (1..groups).all(|i| self.strand_summary_allocated(i, groups) == first)
+        };
+        if uniform {
+            match first {
+                Some(1) => self.groups |= FORWARD,
+                Some(0) => self.groups |= REVERSE,
+                _ => {}
+            }
+        }
+        self
+    }
+
+    /// The strand of every transcript, where it is the same and known to be.
+    #[inline]
+    pub(crate) fn uniform_strand(&self) -> Option<u8> {
+        if FORWARD == 0 || self.groups & INLINE != 0 {
+            self.uniform_singleton_strand()
+        } else if self.groups & FORWARD != 0 {
+            Some(1)
+        } else if self.groups & REVERSE != 0 {
+            Some(0)
+        } else {
+            None
+        }
     }
 
     // Dispatch once per block; each monomorph keeps width branches outside the
@@ -360,6 +406,14 @@ impl PositionSets {
         }
         debug_assert_eq!(data.len(), size);
         data.into_boxed_slice()
+    }
+
+    /// Request the first descriptors.
+    #[inline]
+    pub(crate) fn prefetch(&self) {
+        if let Some(first) = self.data.first() {
+            crate::util::prefetch(first);
+        }
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -756,6 +810,18 @@ mod tests {
                     None
                 };
                 assert_eq!(packed.uniform_singleton_strand(), uniform);
+                let strand = |values: &Vec<u32>| match (values.first(), values.last()) {
+                    (Some(min), Some(max)) if min >> 31 == max >> 31 => Some(min >> 31 == 0),
+                    _ => None,
+                };
+                let common = expected.first().and_then(strand).filter(|_| {
+                    expected
+                        .iter()
+                        .all(|values| strand(values) == strand(&expected[0]))
+                });
+                if FORWARD != 0 {
+                    assert_eq!(packed.uniform_strand(), common.map(u8::from));
+                }
                 assert_eq!(packed.len(), expected.len());
                 assert!(packed.get(expected.len()).is_none());
                 assert!(packed.strand_summary_at(expected.len()).is_none());

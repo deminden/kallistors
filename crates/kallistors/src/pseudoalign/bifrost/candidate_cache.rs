@@ -57,6 +57,9 @@ impl BifrostIndex {
         if fast_path_enabled(self, false, options) {
             self.prepare_candidate_selectors(threads);
         }
+        self.onlist_full = self.onlist.as_deref().is_some_and(|mask| {
+            mask.len() == self.transcript_lengths.len() && mask.iter().all(|&on| on)
+        });
     }
 
     fn prepare_candidate_selectors(&mut self, threads: usize) {

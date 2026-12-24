@@ -3,7 +3,6 @@ use kallistors::io::FastqReader;
 use kallistors::pseudoalign::{
     PseudoalignOptions, Strand, build_bifrost_index, pseudoalign_single_end_bifrost_with_options,
 };
-use std::collections::HashSet;
 use std::fs;
 use std::io::Cursor;
 
@@ -59,7 +58,7 @@ fn deferred_dlist_cardinality_preserves_both_scanners() {
             ..PseudoalignOptions::default()
         };
         for dlist_present in [false, true] {
-            index.dlist = dlist_present.then(|| HashSet::from([fwd.min(rev)]));
+            index.dlist = dlist_present.then(|| [fwd.min(rev)].into_iter().collect());
             let mut reader = FastqReader::new(Cursor::new(reads.clone()));
             let counts = pseudoalign_single_end_bifrost_with_options(
                 &index,

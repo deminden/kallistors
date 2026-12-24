@@ -236,14 +236,29 @@ pub(crate) fn pseudoalign_paired_bifrost_batch_into<'index>(
         .unwrap_or_else(|| vec![0u32; super::MAX_FRAG_LEN as usize]);
 
     let fragment_budget = sampling.map_or(usize::MAX, FragmentLengthSampler::remaining);
-    // Sampling needs placement details. Switch to borrowed counting only after
-    // both fragment-length and bias observations are complete for this worker.
-    if fragment_budget == 0
+    // Fragment sampling reads only each mate's EC and best placement, which the
+    // borrowed scanner also keeps. Bias observations still need full records.
+    if (fragment_budget == 0 || super::core::paired_counting_batch_supported(index, options))
         && !super::bias_sampling_pending(counts.bias.as_ref(), options.max_bias)
         && super::counting_filters_supported(index, options)
         && !index.use_shade
+        && !options.do_union
         && !options.dfk_onlist
     {
+        let mut sampled = 0;
+        let mut observe = |length: usize| {
+            if let Some(recorded) = sampling.and_then(|sampler| sampler.recorded.as_ref()) {
+                recorded
+                    .lock()
+                    .expect("fragment record")
+                    .push(length as u32);
+            } else {
+                frag_hist[length] = frag_hist[length].saturating_add(1);
+                frag_stats.add(length as f64);
+            }
+            sampled += 1;
+            sampled < fragment_budget
+        };
         count_paired_borrowed_batch(
             index,
             left_batch,
@@ -254,9 +269,10 @@ pub(crate) fn pseudoalign_paired_bifrost_batch_into<'index>(
             counts,
             ec_map,
             pairs,
+            (fragment_budget != 0).then_some(&mut observe),
         );
         if let Some(sampler) = sampling {
-            sampler.submit(0);
+            sampler.submit(sampled);
         }
         counts.fragment_length_stats = (frag_stats.count() > 0).then_some(frag_stats);
         counts.fragment_length_hist = counts.fragment_length_stats.as_ref().map(|_| frag_hist);
@@ -445,7 +461,7 @@ pub(crate) fn pseudoalign_paired_bifrost_batch_into<'index>(
         }
 
         counts.reads_aligned = counts.reads_aligned.saturating_add(1);
-        super::utils::add_ec_count_slice(counts, ec_map, &merged);
+        super::utils::add_ec_count_slice(counts, ec_map, &merged, false);
     }
     if let Some(sampler) = sampling {
         sampler.submit(sampled);
@@ -455,7 +471,8 @@ pub(crate) fn pseudoalign_paired_bifrost_batch_into<'index>(
     Ok(())
 }
 
-// This caller has validated the paired range and exhausted the placement quota.
+// This caller has validated the paired range. `observe` receives fragment
+// lengths in read order until it returns false.
 // The index stays immutably borrowed while both mate EC views are consumed.
 #[allow(clippy::too_many_arguments)]
 fn count_paired_borrowed_batch<'index>(
@@ -468,9 +485,13 @@ fn count_paired_borrowed_batch<'index>(
     counts: &mut EcCounts,
     ec_map: &mut EcCountMap,
     pairs: &mut super::core::ScopedEcPairs<'index>,
+    mut observe: Option<&mut dyn FnMut(usize) -> bool>,
 ) {
+    let placement = observe.is_some();
     let mut merged = Vec::new();
-    let mut count = |a: Option<super::BorrowedReadEc<'_>>, b: Option<super::BorrowedReadEc<'_>>| {
+    let mut count = |a: Option<super::BorrowedReadEc<'index>>,
+                     b: Option<super::BorrowedReadEc<'index>>,
+                     reuse: Option<&mut super::core::Reuse>| {
         counts.reads_processed = counts.reads_processed.saturating_add(1);
         if a.as_ref().is_some_and(|read| read.read.hard_reject_pair)
             || b.as_ref().is_some_and(|read| read.read.hard_reject_pair)
@@ -479,20 +500,40 @@ fn count_paired_borrowed_batch<'index>(
         }
         let a = a.as_ref().filter(|read| !read.ec().is_empty());
         let b = b.as_ref().filter(|read| !read.ec().is_empty());
-        let ec = match (a, b) {
+        // `permanent` lists stay where they are and can be told by address.
+        let (ec, permanent) = match (a, b) {
             (None, None) => return,
-            (Some(read), None) | (None, Some(read)) => read.ec(),
-            (Some(a), Some(b)) if std::ptr::eq(a.ec(), b.ec()) => a.ec(),
-            (Some(a), Some(b)) => {
-                super::intersect_sorted(a.ec(), b.ec(), &mut merged);
-                &merged
+            (Some(read), None) | (None, Some(read)) => {
+                (read.ec(), reuse.is_some() && read.borrowed.is_some())
             }
+            (Some(a), Some(b)) => match (reuse, a.borrowed, b.borrowed) {
+                (Some(_), Some(a), Some(b)) if std::ptr::eq(a, b) => (a, true),
+                // Counts the pair that has waited for its result longest.
+                (Some(reuse), Some(a), Some(b)) => match reuse.intersect_later(a, b, &mut merged) {
+                    Some(Some(list)) => (list, true),
+                    Some(None) => (merged.as_slice(), false),
+                    None => return,
+                },
+                _ if std::ptr::eq(a.ec(), b.ec()) => (a.ec(), false),
+                _ => {
+                    super::intersect_sorted(a.ec(), b.ec(), &mut merged);
+                    (merged.as_slice(), false)
+                }
+            },
         };
         if ec.is_empty() {
             return;
         }
+        if let (Some(sample), Some(a), Some(b)) = (observe.as_mut(), a, b)
+            && let Some(tr) = super::packed::single(ec)
+            && let Some(length) = estimate_fragment_length_for_pair(index, tr, &a.read, &b.read)
+            && (length as usize) < super::MAX_FRAG_LEN as usize
+            && !sample(length as usize)
+        {
+            observe = None;
+        }
         counts.reads_aligned = counts.reads_aligned.saturating_add(1);
-        super::utils::add_ec_count_slice(counts, ec_map, ec);
+        super::utils::add_ec_count_slice(counts, ec_map, ec, permanent);
     };
     if super::core::try_paired_counting_batch(
         index,
@@ -501,9 +542,19 @@ fn count_paired_borrowed_batch<'index>(
         range.clone(),
         strand,
         options,
+        placement,
         pairs,
         &mut count,
     ) {
+        while let Some(reuse) = pairs.reuse()
+            && let Some(list) = reuse.intersect_last(&mut merged)
+        {
+            let ec = list.unwrap_or(&merged);
+            if !ec.is_empty() {
+                counts.reads_aligned = counts.reads_aligned.saturating_add(1);
+                super::utils::add_ec_count_slice(counts, ec_map, ec, list.is_some());
+            }
+        }
         return;
     }
     for idx in range {
@@ -522,7 +573,7 @@ fn count_paired_borrowed_batch<'index>(
                 }
             });
         if a.as_ref().is_some_and(|read| read.read.hard_reject_pair) {
-            count(a, None);
+            count(a, None, None);
             continue;
         }
         let b = super::core::ec_for_read_bifrost_counting_borrowed(index, b_seq, strand, options)
@@ -533,7 +584,7 @@ fn count_paired_borrowed_batch<'index>(
                     read
                 }
             });
-        count(a, b);
+        count(a, b, None);
     }
 }
 
@@ -545,6 +596,7 @@ fn pseudoalign_paired_bifrost_inner<R1: ReadSource, R2: ReadSource>(
     mut report: Option<&mut DebugReport>,
     options: PseudoalignOptions,
 ) -> Result<EcCounts> {
+    index.assert_plain_lists();
     let _cache_budget = super::core::MatchCacheBudgetScope::enter(
         options.match_cache_size.allocation(1)?.entries_per_worker(),
     )?;
@@ -915,12 +967,8 @@ pub(super) fn estimate_fragment_length_for_pair(
     if left_match.used_revcomp == right_match.used_revcomp {
         return None;
     }
-    if index
-        .flat_ec
-        .ec(left_match.unitig_id, block_left)
-        .binary_search(&tr)
-        .is_err()
-    {
+    let list = index.flat_ec.ec(left_match.unitig_id, block_left);
+    if !super::packed::contains(list, tr) {
         return None;
     }
     let k = index.k as i64;

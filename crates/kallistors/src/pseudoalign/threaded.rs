@@ -345,15 +345,19 @@ pub(crate) fn single_end_pipeline(
                 &mut pairs,
             );
         }
+        super::utils::expand_lists(&mut counts);
         return Ok(counts);
     }
 
     let threads = threads.max(1);
     let mut merged = EcCounts::new(options.bias);
-    let mut merged_map: EcCountMap = EcCountMap::default();
     let mut final_error: Option<Error> = None;
     let key_pool = Arc::new(super::utils::SharedEcPool::default());
 
+    let seen = options
+        .reuse_repeated_reads
+        .then(|| Arc::new(super::core::SeenReads::default()));
+    let seen = seen.as_ref();
     let shared_matches = shared_match_table(cache_entries, threads)?;
     let shared_matches = &shared_matches;
     let kmer_filter = shared_kmer_filter(index, threads);
@@ -368,33 +372,33 @@ pub(crate) fn single_end_pipeline(
         for _ in 0..threads {
             let rx = work_rx.clone();
             let key_pool = Arc::clone(&key_pool);
-            handles.push(
-                scope.spawn(move || -> Result<(EcCounts, super::utils::SharedEcKeys)> {
-                    let _cache_budget = match &shared_matches {
-                        Some(table) => super::core::MatchCacheBudgetScope::enter_shared(
-                            Arc::clone(table),
-                            kmer_filter.clone(),
-                        )?,
-                        None => super::core::MatchCacheBudgetScope::enter(cache_entries)?,
-                    };
-                    let mut pairs = super::core::ScopedEcPairs::new(index, threads);
-                    let mut acc = EcCounts::new(options.bias);
-                    let mut acc_map = EcCountMap::shared(key_pool);
-                    while let Ok(batch) = rx.recv() {
-                        super::single::pseudoalign_single_end_bifrost_batch_into(
-                            index,
-                            batch,
-                            strand,
-                            filter,
-                            options,
-                            &mut acc,
-                            &mut acc_map,
-                            &mut pairs,
-                        );
-                    }
-                    Ok((acc, acc_map.into_shared_keys()))
-                }),
-            );
+            handles.push(scope.spawn(move || -> Result<(EcCounts, Vec<u32>)> {
+                let _cache_budget = match &shared_matches {
+                    Some(table) => super::core::MatchCacheBudgetScope::enter_shared(
+                        Arc::clone(table),
+                        kmer_filter.clone(),
+                    )?,
+                    None => super::core::MatchCacheBudgetScope::enter(cache_entries)?,
+                };
+                let mut pairs =
+                    super::core::ScopedEcPairs::new(index, threads).with_seen_reads(seen, threads);
+                let mut acc = EcCounts::new(options.bias);
+                let mut acc_map = EcCountMap::shared(key_pool);
+                while let Ok(batch) = rx.recv() {
+                    super::single::pseudoalign_single_end_bifrost_batch_into(
+                        index,
+                        batch,
+                        strand,
+                        filter,
+                        options,
+                        &mut acc,
+                        &mut acc_map,
+                        &mut pairs,
+                    );
+                }
+                let ids = acc_map.finish_shared(&mut acc);
+                Ok((acc, ids))
+            }));
         }
 
         drop(work_rx);
@@ -415,8 +419,7 @@ pub(crate) fn single_end_pipeline(
         }
         drop(work_tx);
 
-        key_pool.clear();
-        join_workers(handles, &mut merged, &mut merged_map, &mut final_error);
+        join_workers(handles, &key_pool, &mut merged, &mut final_error);
         timing::add_duration(Stage::Pseudoalign, pseudoalign_start.elapsed());
     });
 
@@ -427,21 +430,19 @@ pub(crate) fn single_end_pipeline(
     }
 }
 
-type WorkerResult = Result<(EcCounts, super::utils::SharedEcKeys)>;
+type WorkerResult = Result<(EcCounts, Vec<u32>)>;
 
 fn join_workers(
     handles: Vec<thread::ScopedJoinHandle<'_, WorkerResult>>,
+    pool: &super::utils::SharedEcPool,
     merged: &mut EcCounts,
-    merged_map: &mut EcCountMap,
     final_error: &mut Option<Error>,
 ) {
+    let threads = handles.len();
+    let mut workers = Vec::with_capacity(threads);
     for handle in handles {
         match handle.join() {
-            Ok(Ok((counts, keys))) => {
-                let merge_start = Instant::now();
-                super::utils::merge_shared_ec_counts(merged, merged_map, counts, keys);
-                timing::add_duration(Stage::EcMerge, merge_start.elapsed());
-            }
+            Ok(Ok(worker)) => workers.push(worker),
             Ok(Err(err)) => {
                 if final_error.is_none() {
                     *final_error = Some(err);
@@ -454,6 +455,9 @@ fn join_workers(
             }
         }
     }
+    let merge_start = Instant::now();
+    super::utils::merge_shared_ec_counts(merged, workers, pool, threads);
+    timing::add_duration(Stage::EcMerge, merge_start.elapsed());
 }
 
 fn mate_mismatch() -> Error {
@@ -566,15 +570,19 @@ pub(crate) fn paired_pipeline(
                 &mut pairs,
             )?;
         }
+        super::utils::expand_lists(&mut counts);
         return Ok(counts);
     }
 
     let threads = threads.max(1);
     let mut merged = EcCounts::new(options.bias);
-    let mut merged_map: EcCountMap = EcCountMap::default();
     let mut final_error: Option<Error> = None;
 
     let key_pool = Arc::new(super::utils::SharedEcPool::default());
+    let seen = options
+        .reuse_repeated_reads
+        .then(|| Arc::new(super::core::SeenReads::default()));
+    let seen = seen.as_ref();
     let sampler = OrderedSampler::new(options.fragment_length_samples, threads);
     let shared_matches = shared_match_table(cache_entries, threads)?;
     let shared_matches = &shared_matches;
@@ -598,7 +606,8 @@ pub(crate) fn paired_pipeline(
                     )?,
                     None => super::core::MatchCacheBudgetScope::enter(cache_entries)?,
                 };
-                let mut pairs = super::core::ScopedEcPairs::new(index, threads);
+                let mut pairs =
+                    super::core::ScopedEcPairs::new(index, threads).with_seen_reads(seen, threads);
                 let mut acc = EcCounts::new(options.bias);
                 let mut acc_map = EcCountMap::shared(key_pool);
                 // A worker that stops early must not leave others waiting.
@@ -637,7 +646,8 @@ pub(crate) fn paired_pipeline(
                     sampler.complete(sequence, kept);
                 }
                 std::mem::forget(_abort);
-                Ok((acc, acc_map.into_shared_keys()))
+                let ids = acc_map.finish_shared(&mut acc);
+                Ok((acc, ids))
             }));
         }
         drop(work_rx);
@@ -681,8 +691,7 @@ pub(crate) fn paired_pipeline(
         }
         drop(work_tx);
 
-        key_pool.clear();
-        join_workers(handles, &mut merged, &mut merged_map, &mut final_error);
+        join_workers(handles, &key_pool, &mut merged, &mut final_error);
         timing::add_duration(Stage::Pseudoalign, pseudoalign_start.elapsed());
     });
 
