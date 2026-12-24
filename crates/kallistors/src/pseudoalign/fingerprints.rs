@@ -126,6 +126,59 @@ impl QueryFingerprintCache {
     }
 }
 
+// Fingerprint construction travels with the existing sorted count batches.
+// Ordinary loaders retain their original compact u32 scratch representation.
+pub(crate) trait BucketCountKey: rdst::RadixKey + Send + Sync + Copy {
+    const FINGERPRINT: bool;
+    fn new(bucket: u32, word: u64) -> Self;
+    fn bucket(self) -> u32;
+    fn fingerprint(self) -> u16;
+}
+impl BucketCountKey for u32 {
+    const FINGERPRINT: bool = false;
+    fn new(bucket: u32, _: u64) -> Self {
+        bucket
+    }
+    fn bucket(self) -> u32 {
+        self
+    }
+    fn fingerprint(self) -> u16 {
+        0
+    }
+}
+#[derive(Clone, Copy)]
+pub(crate) struct TaggedBucket(u64);
+impl rdst::RadixKey for TaggedBucket {
+    // Only bucket identity is required by count grouping. Fingerprint
+    // collisions are checked across the complete group by its owner.
+    const LEVELS: usize = 4;
+    fn get_level(&self, level: usize) -> u8 {
+        (self.0 >> (16 + level * 8)) as u8
+    }
+}
+impl BucketCountKey for TaggedBucket {
+    const FINGERPRINT: bool = true;
+    fn new(bucket: u32, word: u64) -> Self {
+        Self((u64::from(bucket) << 16) | u64::from(word_fingerprint(word)))
+    }
+    fn bucket(self) -> u32 {
+        (self.0 >> 16) as u32
+    }
+    fn fingerprint(self) -> u16 {
+        self.0 as u16
+    }
+}
+// The caller gives every bucket exactly one updating owner. Other buckets
+// may be merged in parallel; simultaneous updates cannot target this slot.
+pub(crate) fn observe_serial(slot: &AtomicU16, fingerprint: u16) {
+    let old = slot.load(Ordering::Relaxed);
+    if fingerprint == 0 || fingerprint == DISABLED || (old != 0 && old != fingerprint) {
+        slot.store(DISABLED, Ordering::Relaxed);
+    } else if old == 0 {
+        slot.store(fingerprint, Ordering::Relaxed);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,58 +322,5 @@ mod tests {
         let special = AtomicU16::new(DISABLED);
         observe(&special, words[1]);
         assert_eq!(special.load(Ordering::Relaxed), DISABLED);
-    }
-}
-
-// Fingerprint construction travels with the existing sorted count batches.
-// Ordinary loaders retain their original compact u32 scratch representation.
-pub(crate) trait BucketCountKey: rdst::RadixKey + Send + Sync + Copy {
-    const FINGERPRINT: bool;
-    fn new(bucket: u32, word: u64) -> Self;
-    fn bucket(self) -> u32;
-    fn fingerprint(self) -> u16;
-}
-impl BucketCountKey for u32 {
-    const FINGERPRINT: bool = false;
-    fn new(bucket: u32, _: u64) -> Self {
-        bucket
-    }
-    fn bucket(self) -> u32 {
-        self
-    }
-    fn fingerprint(self) -> u16 {
-        0
-    }
-}
-#[derive(Clone, Copy)]
-pub(crate) struct TaggedBucket(u64);
-impl rdst::RadixKey for TaggedBucket {
-    // Only bucket identity is required by count grouping. Fingerprint
-    // collisions are checked across the complete group by its owner.
-    const LEVELS: usize = 4;
-    fn get_level(&self, level: usize) -> u8 {
-        (self.0 >> (16 + level * 8)) as u8
-    }
-}
-impl BucketCountKey for TaggedBucket {
-    const FINGERPRINT: bool = true;
-    fn new(bucket: u32, word: u64) -> Self {
-        Self((u64::from(bucket) << 16) | u64::from(word_fingerprint(word)))
-    }
-    fn bucket(self) -> u32 {
-        (self.0 >> 16) as u32
-    }
-    fn fingerprint(self) -> u16 {
-        self.0 as u16
-    }
-}
-// The caller gives every bucket exactly one updating owner. Other buckets
-// may be merged in parallel; simultaneous updates cannot target this slot.
-pub(crate) fn observe_serial(slot: &AtomicU16, fingerprint: u16) {
-    let old = slot.load(Ordering::Relaxed);
-    if fingerprint == 0 || fingerprint == DISABLED || (old != 0 && old != fingerprint) {
-        slot.store(DISABLED, Ordering::Relaxed);
-    } else if old == 0 {
-        slot.store(fingerprint, Ordering::Relaxed);
     }
 }
