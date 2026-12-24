@@ -381,6 +381,29 @@ fn merge_ordinary_chunks<const W: bool>(
     }
 }
 
+/// Look up `positions` in parallel chunks. `fill` gets the place of a chunk's
+/// first position and adds the records of the chunk.
+fn grouped_records<P: Sync>(
+    ctx: &Context<'_>,
+    positions: &[P],
+    fill: impl Fn(usize, &[P], &mut Vec<LookupRecord>) + Sync,
+) -> Vec<Grouped> {
+    let chunk_len =
+        (positions.len() / (ctx.pool.current_num_threads() * 4).max(1)).max(LOAD_MIN_PAR_CHUNK);
+    let shift = Grouped::shift(ctx.buckets);
+    ctx.pool.install(|| {
+        positions
+            .par_chunks(chunk_len)
+            .enumerate()
+            .map(|(chunk, positions)| {
+                let mut records = Vec::with_capacity(positions.len());
+                fill(chunk * chunk_len, positions, &mut records);
+                Grouped::new(&records, shift)
+            })
+            .collect()
+    })
+}
+
 fn ordinary_batch<const W: bool>(
     ctx: &Context<'_>,
     builder: &mut Builder<W>,
@@ -388,51 +411,39 @@ fn ordinary_batch<const W: bool>(
     positions: &[u64],
     base: u32,
 ) {
-    let chunk_len =
-        (positions.len() / (ctx.pool.current_num_threads() * 4).max(1)).max(LOAD_MIN_PAR_CHUNK);
-    let shift = Grouped::shift(ctx.buckets);
-    let chunks: Vec<Grouped> = ctx.pool.install(|| {
-        positions
-            .par_chunks(chunk_len)
-            .enumerate()
-            .map(|(chunk, positions)| {
-                let mut records = Vec::with_capacity(positions.len());
-                // Batched MPHF probes keep several independent rank-word misses
-                // in flight; results and record order match per-key lookup.
-                let mut keys = MphfBatchKeys::<ONE_PASS_LANES>::new();
-                for (group, positions) in positions.chunks(ONE_PASS_LANES).enumerate() {
-                    keys.clear();
-                    for (lane, &position) in positions.iter().enumerate() {
-                        keys.set(
-                            lane,
-                            ctx.encoded.unitig_bases.minimizer_at(
-                                (position >> 32) as usize,
-                                position as u32 as usize,
-                                23,
-                            ),
-                        );
-                    }
-                    let buckets = ctx.mphf.lookup_batch(&keys);
-                    for (lane, (bucket, bytes)) in buckets.into_iter().zip(keys.iter()).enumerate()
-                    {
-                        if lane >= positions.len() {
-                            break;
-                        }
-                        if let (Some(bucket), Some(bytes)) = (bucket, bytes) {
-                            let position = positions[lane];
-                            let code = ((position >> 32) << 16) | (position & 0xffff);
-                            records.push(LookupRecord::new(
-                                bucket as u32,
-                                (chunk * chunk_len + group * ONE_PASS_LANES + lane) as u32,
-                                code,
-                                fingerprints::word_fingerprint(u64::from_le_bytes(bytes)),
-                            ));
-                        }
-                    }
+    let chunks = grouped_records(ctx, positions, |first, positions, records| {
+        // Batched MPHF probes keep several independent rank-word misses
+        // in flight; results and record order match per-key lookup.
+        let mut keys = MphfBatchKeys::<ONE_PASS_LANES>::new();
+        for (group, positions) in positions.chunks(ONE_PASS_LANES).enumerate() {
+            keys.clear();
+            for (lane, &position) in positions.iter().enumerate() {
+                keys.set(
+                    lane,
+                    ctx.encoded.unitig_bases.minimizer_at(
+                        (position >> 32) as usize,
+                        position as u32 as usize,
+                        23,
+                    ),
+                );
+            }
+            let buckets = ctx.mphf.lookup_batch(&keys);
+            for (lane, (bucket, bytes)) in buckets.into_iter().zip(keys.iter()).enumerate() {
+                if lane >= positions.len() {
+                    break;
                 }
-                Grouped::new(&records, shift)
-            })
-            .collect()
+                if let (Some(bucket), Some(bytes)) = (bucket, bytes) {
+                    let position = positions[lane];
+                    let code = ((position >> 32) << 16) | (position & 0xffff);
+                    records.push(LookupRecord::new(
+                        bucket as u32,
+                        (first + group * ONE_PASS_LANES + lane) as u32,
+                        code,
+                        fingerprints::word_fingerprint(u64::from_le_bytes(bytes)),
+                    ));
+                }
+            }
+        }
     });
     merge_ordinary_chunks(ctx.pool, builder, fingerprints, &chunks, base);
 }
@@ -445,35 +456,24 @@ fn km_batch<const W: bool>(
 ) {
     // The wide layout is selected only without KM positions; KM codes need bit 37.
     debug_assert!(!W);
-    let chunk_len =
-        (positions.len() / (ctx.pool.current_num_threads() * 4).max(1)).max(LOAD_MIN_PAR_CHUNK);
-    let shift = Grouped::shift(ctx.buckets);
-    let chunks: Vec<Grouped> = ctx.pool.install(|| {
-        positions
-            .par_chunks(chunk_len)
-            .enumerate()
-            .map(|(chunk, positions)| {
-                let mut records = Vec::with_capacity(positions.len());
-                for (i, &position) in positions.iter().enumerate() {
-                    let uid = position as usize / 9;
-                    let rel = position as usize % 9;
-                    if let Some(bytes) = ctx.encoded.km_bases.minimizer_at(uid, rel, 23)
-                        && let Some(bucket) = ctx.mphf.lookup(&bytes)
-                    {
-                        // Eligibility bounds UID/position widths. The shared
-                        // record retains the KM bit in its spare high padding.
-                        let code = ((uid as u64) << 16) | (1 << 37) | rel as u64;
-                        records.push(LookupRecord::new(
-                            bucket as u32,
-                            (chunk * chunk_len + i) as u32,
-                            code,
-                            DISABLED,
-                        ));
-                    }
-                }
-                Grouped::new(&records, shift)
-            })
-            .collect()
+    let chunks = grouped_records(ctx, positions, |first, positions, records| {
+        for (i, &position) in positions.iter().enumerate() {
+            let uid = position as usize / 9;
+            let rel = position as usize % 9;
+            if let Some(bytes) = ctx.encoded.km_bases.minimizer_at(uid, rel, 23)
+                && let Some(bucket) = ctx.mphf.lookup(&bytes)
+            {
+                // Eligibility bounds UID/position widths. The shared
+                // record retains the KM bit in its spare high padding.
+                let code = ((uid as u64) << 16) | (1 << 37) | rel as u64;
+                records.push(LookupRecord::new(
+                    bucket as u32,
+                    (first + i) as u32,
+                    code,
+                    DISABLED,
+                ));
+            }
+        }
     });
     merge_ordinary_chunks(ctx.pool, builder, fingerprints, &chunks, base);
 }

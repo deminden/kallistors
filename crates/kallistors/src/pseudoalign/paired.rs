@@ -6,76 +6,14 @@ use crate::bias::BiasCounts;
 use crate::io::{PackedSeqBatch, ReadSource};
 use crate::{Error, Result};
 
+pub(super) mod mates;
+mod sampling;
+pub(crate) use sampling::{FragmentLengthSampler, add_fragment_lengths};
+
 use super::{
     BifrostIndex, DebugFailReason, DebugReport, EcCounts, FragmentLengthStats, KmerEcIndex,
     PseudoalignOptions, ReadDebugState, Strand,
 };
-
-/// Fragment-length observation quota for one batch, or for a whole serial run.
-/// Threaded paired mapping gives each buffer its own quota from
-/// `threaded::OrderedSampler`, which fixes the sampled set for any timing.
-pub(crate) struct FragmentLengthSampler {
-    goal: usize,
-    observations: std::sync::atomic::AtomicUsize,
-    /// When set, observations are collected in read order instead of being
-    /// added to the batch's histogram, so the caller can keep a prefix once
-    /// its budget is known.
-    recorded: Option<std::sync::Mutex<Vec<u32>>>,
-}
-
-impl FragmentLengthSampler {
-    pub(crate) fn new(goal: usize) -> Self {
-        Self {
-            goal,
-            observations: std::sync::atomic::AtomicUsize::new(0),
-            recorded: None,
-        }
-    }
-
-    /// Collect every observation of a batch, in order, with no quota.
-    pub(crate) fn recording() -> Self {
-        Self {
-            goal: usize::MAX,
-            observations: std::sync::atomic::AtomicUsize::new(0),
-            recorded: Some(std::sync::Mutex::new(Vec::new())),
-        }
-    }
-
-    pub(crate) fn take_recorded(&self) -> Vec<u32> {
-        self.recorded
-            .as_ref()
-            .map(|recorded| std::mem::take(&mut *recorded.lock().expect("fragment record")))
-            .unwrap_or_default()
-    }
-
-    pub(crate) fn remaining(&self) -> usize {
-        self.goal
-            .saturating_sub(self.observations.load(std::sync::atomic::Ordering::Relaxed))
-    }
-
-    pub(crate) fn submit(&self, count: usize) {
-        self.observations
-            .fetch_add(count, std::sync::atomic::Ordering::Relaxed);
-    }
-}
-
-/// Add recorded fragment lengths, in order, to a worker's histogram.
-pub(crate) fn add_fragment_lengths(counts: &mut EcCounts, lengths: &[u32]) {
-    if lengths.is_empty() {
-        return;
-    }
-    let mut stats = counts.fragment_length_stats.take().unwrap_or_default();
-    let mut hist = counts
-        .fragment_length_hist
-        .take()
-        .unwrap_or_else(|| vec![0u32; super::MAX_FRAG_LEN as usize]);
-    for &length in lengths {
-        hist[length as usize] = hist[length as usize].saturating_add(1);
-        stats.add(f64::from(length));
-    }
-    counts.fragment_length_stats = Some(stats);
-    counts.fragment_length_hist = Some(hist);
-}
 
 pub fn pseudoalign_paired_naive<R1: ReadSource, R2: ReadSource>(
     index: &KmerEcIndex,
@@ -236,6 +174,20 @@ pub(crate) fn pseudoalign_paired_bifrost_batch_into<'index>(
         .unwrap_or_else(|| vec![0u32; super::MAX_FRAG_LEN as usize]);
 
     let fragment_budget = sampling.map_or(usize::MAX, FragmentLengthSampler::remaining);
+    let mut sampled = 0;
+    let mut observe = |length: usize| {
+        if let Some(recorded) = sampling.and_then(|sampler| sampler.recorded.as_ref()) {
+            recorded
+                .lock()
+                .expect("fragment record")
+                .push(length as u32);
+        } else {
+            frag_hist[length] = frag_hist[length].saturating_add(1);
+            frag_stats.add(length as f64);
+        }
+        sampled += 1;
+        sampled < fragment_budget
+    };
     // Fragment sampling reads only each mate's EC and best placement, which the
     // borrowed scanner also keeps. Bias observations still need full records.
     if (fragment_budget == 0 || super::core::paired_counting_batch_supported(index, options))
@@ -245,20 +197,6 @@ pub(crate) fn pseudoalign_paired_bifrost_batch_into<'index>(
         && !options.do_union
         && !options.dfk_onlist
     {
-        let mut sampled = 0;
-        let mut observe = |length: usize| {
-            if let Some(recorded) = sampling.and_then(|sampler| sampler.recorded.as_ref()) {
-                recorded
-                    .lock()
-                    .expect("fragment record")
-                    .push(length as u32);
-            } else {
-                frag_hist[length] = frag_hist[length].saturating_add(1);
-                frag_stats.add(length as f64);
-            }
-            sampled += 1;
-            sampled < fragment_budget
-        };
         count_paired_borrowed_batch(
             index,
             left_batch,
@@ -279,7 +217,7 @@ pub(crate) fn pseudoalign_paired_bifrost_batch_into<'index>(
         return Ok(());
     }
 
-    let mut sampled = 0usize;
+    let mut sampling_open = fragment_budget != 0;
     let mut merged = Vec::new();
     // Sampling reads only each mate's EC and best placement, which the
     // counting scanner also keeps; strand, shade, union and on-list modes use
@@ -318,147 +256,17 @@ pub(crate) fn pseudoalign_paired_bifrost_batch_into<'index>(
         if ec1.is_none() && ec2.is_none() {
             continue;
         }
-        if let Some(mode) = options.strand_specific {
-            let comprehensive = options.do_union || options.no_jump || index.use_shade;
-            if let Some(read_ec) = ec1.as_mut()
-                && let Some(filtered) = super::apply_strand_filter(
-                    index,
-                    read_ec,
-                    mode,
-                    true,
-                    comprehensive,
-                    &mut None,
-                    b"",
-                )
-            {
-                read_ec.hard_reject_pair |= filtered.is_empty();
-                read_ec.ec = filtered;
-            }
-            if let Some(read_ec) = ec2.as_mut()
-                && let Some(filtered) = super::apply_strand_filter(
-                    index,
-                    read_ec,
-                    mode,
-                    false,
-                    comprehensive,
-                    &mut None,
-                    b"",
-                )
-            {
-                read_ec.hard_reject_pair |= filtered.is_empty();
-                read_ec.ec = filtered;
-            }
-        }
-        if ec1.as_ref().is_some_and(|v| v.ec.is_empty())
-            && ec1.as_ref().is_some_and(|v| !v.hard_reject_pair)
-        {
-            ec1 = None;
-        }
-        if ec2.as_ref().is_some_and(|v| v.ec.is_empty())
-            && ec2.as_ref().is_some_and(|v| !v.hard_reject_pair)
-        {
-            ec2 = None;
-        }
-        if ec1.as_ref().is_some_and(|v| v.hard_reject_pair)
-            || ec2.as_ref().is_some_and(|v| v.hard_reject_pair)
+        if !mates::settle(index, [&mut ec1, &mut ec2], options, &mut None, [b"", b""])
+            || !mates::merge(index, [&mut ec1, &mut ec2], options, &mut merged)
         {
             continue;
         }
-
-        let use_shade = index.use_shade;
-        if use_shade && options.do_union {
-            if let Some(read_ec) = ec1.as_mut() {
-                super::filter_shades_in_place(&mut read_ec.ec, &index.shade_sequences);
-            }
-            if let Some(read_ec) = ec2.as_mut() {
-                super::filter_shades_in_place(&mut read_ec.ec, &index.shade_sequences);
-            }
+        let pair = [&ec1, &ec2];
+        mates::add_shades(index, pair, &mut merged);
+        if sampling_open && let Some(length) = mates::fragment_length(index, pair, &merged) {
+            sampling_open = observe(length);
         }
-
-        merged.clear();
-        match (ec1.as_ref(), ec2.as_ref()) {
-            (None, None) => continue,
-            (Some(ec), None) | (None, Some(ec)) => merged.extend_from_slice(&ec.ec),
-            (Some(left), Some(right)) => super::intersect_sorted(&left.ec, &right.ec, &mut merged),
-        }
-        if options.dfk_onlist
-            && (ec1.as_ref().is_some_and(|v| v.had_offlist)
-                || ec2.as_ref().is_some_and(|v| v.had_offlist))
-            && !merged.is_empty()
-            && let Some(onlist) = index.onlist.as_deref()
-        {
-            let dummy = onlist.len() as u32;
-            if merged.last().copied() != Some(dummy) {
-                merged.push(dummy);
-            }
-        }
-        if merged.is_empty() {
-            continue;
-        }
-
-        if use_shade && !merged.is_empty() {
-            let mut shade_candidates = Vec::new();
-            if let Some(read_ec) = ec1.as_ref() {
-                super::merge_sorted_unique_vec(&mut shade_candidates, &read_ec.shade_union);
-            }
-            if let Some(read_ec) = ec2.as_ref() {
-                super::merge_sorted_unique_vec(&mut shade_candidates, &read_ec.shade_union);
-            }
-            if !shade_candidates.is_empty() {
-                for shade in shade_candidates {
-                    let Some(color) = index.shade_to_color.get(shade as usize).copied().flatten()
-                    else {
-                        continue;
-                    };
-                    if merged.binary_search(&color).is_ok() {
-                        merged.push(shade);
-                    }
-                }
-                merged.sort_unstable();
-                merged.dedup();
-            }
-        }
-
-        if sampled < fragment_budget && merged.len() == 1 {
-            let tr = merged[0];
-            let is_shade = index
-                .shade_sequences
-                .get(tr as usize)
-                .copied()
-                .unwrap_or(false);
-            if !is_shade
-                && ec1.is_some()
-                && ec2.is_some()
-                && let Some(frag_len) = estimate_fragment_length_for_pair(
-                    index,
-                    tr,
-                    ec1.as_ref().expect("checked"),
-                    ec2.as_ref().expect("checked"),
-                )
-            {
-                let idx = frag_len as usize;
-                if idx < frag_hist.len() {
-                    if let Some(recorded) = sampling.and_then(|sampler| sampler.recorded.as_ref()) {
-                        recorded.lock().expect("fragment record").push(idx as u32);
-                    } else {
-                        frag_hist[idx] = frag_hist[idx].saturating_add(1);
-                        frag_stats.add(frag_len as f64);
-                    }
-                    sampled += 1;
-                }
-            }
-        }
-
-        if let Some(bias_counts) = counts.bias.as_mut()
-            && bias_counts.total < options.max_bias as u64
-            && let Some(best_match) = ec1
-                .as_ref()
-                .and_then(|v| v.best_match)
-                .or_else(|| ec2.as_ref().and_then(|v| v.best_match))
-            && let Some(hex) = super::bias_hexamer_for_match(index, best_match)
-        {
-            bias_counts.record(hex);
-        }
+        mates::observe_bias(index, pair, &mut counts.bias, options);
 
         counts.reads_aligned = counts.reads_aligned.saturating_add(1);
         super::utils::add_ec_count_slice(counts, ec_map, &merged, false);
@@ -696,119 +504,32 @@ fn pseudoalign_paired_bifrost_inner<R1: ReadSource, R2: ReadSource>(
                 }
                 let mut ec1 = ec1;
                 let mut ec2 = ec2;
-                if let Some(mode) = options.strand_specific {
-                    let comprehensive = options.do_union || options.no_jump || index.use_shade;
-                    if let Some(read_ec) = ec1.as_mut()
-                        && let Some(filtered) = super::apply_strand_filter(
-                            index,
-                            read_ec,
-                            mode,
-                            true,
-                            comprehensive,
-                            &mut report,
-                            &a.header,
-                        )
-                    {
-                        read_ec.hard_reject_pair |= filtered.is_empty();
-                        read_ec.ec = filtered;
-                    }
-                    if let Some(read_ec) = ec2.as_mut()
-                        && let Some(filtered) = super::apply_strand_filter(
-                            index,
-                            read_ec,
-                            mode,
-                            false,
-                            comprehensive,
-                            &mut report,
-                            &b.header,
-                        )
-                    {
-                        read_ec.hard_reject_pair |= filtered.is_empty();
-                        read_ec.ec = filtered;
-                    }
-                }
-                if ec1.as_ref().is_some_and(|v| v.ec.is_empty())
-                    && ec1.as_ref().is_some_and(|v| !v.hard_reject_pair)
-                {
-                    ec1 = None;
-                }
-                if ec2.as_ref().is_some_and(|v| v.ec.is_empty())
-                    && ec2.as_ref().is_some_and(|v| !v.hard_reject_pair)
-                {
-                    ec2 = None;
-                }
-                if ec1.as_ref().is_some_and(|v| v.hard_reject_pair)
-                    || ec2.as_ref().is_some_and(|v| v.hard_reject_pair)
-                {
-                    if let Some(trace) = final_trace.as_mut() {
-                        trace.write(PairedFinalTraceRow {
-                            read_id: reads_processed - 1,
-                            left: &a,
-                            right: &b,
-                            merged_ec: None,
-                            reason: "hard_reject_pair",
-                            left_ec: ec1.as_ref().map(|v| v.ec.as_slice()),
-                            right_ec: ec2.as_ref().map(|v| v.ec.as_slice()),
-                        })?;
-                    }
-                    if let Some(r) = report.as_deref_mut() {
-                        let mut header = Vec::new();
-                        header.extend_from_slice(&a.header);
-                        header.extend_from_slice(b"|");
-                        header.extend_from_slice(&b.header);
-                        r.record(
-                            &header,
-                            DebugFailReason::IntersectionEmpty,
-                            None,
-                            None,
-                            None,
-                            None,
-                            None,
-                            None,
-                            dbg1.as_ref().map(|d| d.used_revcomp).unwrap_or(false)
-                                || dbg2.as_ref().map(|d| d.used_revcomp).unwrap_or(false),
-                        );
-                    }
+                let settled = mates::settle(
+                    index,
+                    [&mut ec1, &mut ec2],
+                    options,
+                    &mut report,
+                    [&a.header, &b.header],
+                );
+                if settled && ec1.is_none() && ec2.is_none() {
                     continue;
                 }
-
-                let use_shade = index.use_shade;
-                if use_shade && options.do_union {
-                    if let Some(read_ec) = ec1.as_mut() {
-                        super::filter_shades_in_place(&mut read_ec.ec, &index.shade_sequences);
-                    }
-                    if let Some(read_ec) = ec2.as_mut() {
-                        super::filter_shades_in_place(&mut read_ec.ec, &index.shade_sequences);
-                    }
-                }
-
                 let mut merged = Vec::new();
-                match (ec1.as_ref(), ec2.as_ref()) {
-                    (None, None) => continue,
-                    (Some(ec), None) | (None, Some(ec)) => merged.extend_from_slice(&ec.ec),
-                    (Some(left), Some(right)) => {
-                        super::intersect_sorted(&left.ec, &right.ec, &mut merged);
-                    }
-                }
-                if options.dfk_onlist
-                    && (ec1.as_ref().is_some_and(|v| v.had_offlist)
-                        || ec2.as_ref().is_some_and(|v| v.had_offlist))
-                    && !merged.is_empty()
-                    && let Some(onlist) = index.onlist.as_deref()
-                {
-                    let dummy = onlist.len() as u32;
-                    if merged.last().copied() != Some(dummy) {
-                        merged.push(dummy);
-                    }
-                }
-                if merged.is_empty() {
+                let rejected = if !settled {
+                    Some("hard_reject_pair")
+                } else if !mates::merge(index, [&mut ec1, &mut ec2], options, &mut merged) {
+                    Some("intersection_empty")
+                } else {
+                    None
+                };
+                if let Some(reason) = rejected {
                     if let Some(trace) = final_trace.as_mut() {
                         trace.write(PairedFinalTraceRow {
                             read_id: reads_processed - 1,
                             left: &a,
                             right: &b,
                             merged_ec: None,
-                            reason: "intersection_empty",
+                            reason,
                             left_ec: ec1.as_ref().map(|v| v.ec.as_slice()),
                             right_ec: ec2.as_ref().map(|v| v.ec.as_slice()),
                         })?;
@@ -834,68 +555,16 @@ fn pseudoalign_paired_bifrost_inner<R1: ReadSource, R2: ReadSource>(
                     continue;
                 }
 
-                if use_shade && !merged.is_empty() {
-                    let mut shade_candidates = Vec::new();
-                    if let Some(read_ec) = ec1.as_ref() {
-                        super::merge_sorted_unique_vec(&mut shade_candidates, &read_ec.shade_union);
-                    }
-                    if let Some(read_ec) = ec2.as_ref() {
-                        super::merge_sorted_unique_vec(&mut shade_candidates, &read_ec.shade_union);
-                    }
-                    if !shade_candidates.is_empty() {
-                        for shade in shade_candidates {
-                            let Some(color) =
-                                index.shade_to_color.get(shade as usize).copied().flatten()
-                            else {
-                                continue;
-                            };
-                            if merged.binary_search(&color).is_ok() {
-                                merged.push(shade);
-                            }
-                        }
-                        merged.sort_unstable();
-                        merged.dedup();
-                    }
-                }
-
+                let pair = [&ec1, &ec2];
+                mates::add_shades(index, pair, &mut merged);
                 if (options.fragment_length_samples == 0
                     || frag_stats.count() < options.fragment_length_samples as u64)
-                    && merged.len() == 1
+                    && let Some(length) = mates::fragment_length(index, pair, &merged)
                 {
-                    let tr = merged[0];
-                    let is_shade = index
-                        .shade_sequences
-                        .get(tr as usize)
-                        .copied()
-                        .unwrap_or(false);
-                    if !is_shade
-                        && ec1.is_some()
-                        && ec2.is_some()
-                        && let Some(frag_len) = estimate_fragment_length_for_pair(
-                            index,
-                            tr,
-                            ec1.as_ref().expect("checked"),
-                            ec2.as_ref().expect("checked"),
-                        )
-                    {
-                        let idx = frag_len as usize;
-                        if idx < frag_hist.len() {
-                            frag_hist[idx] = frag_hist[idx].saturating_add(1);
-                            frag_stats.add(frag_len as f64);
-                        }
-                    }
+                    frag_hist[length] = frag_hist[length].saturating_add(1);
+                    frag_stats.add(length as f64);
                 }
-
-                if let Some(bias_counts) = bias.as_mut()
-                    && bias_counts.total < options.max_bias as u64
-                    && let Some(best_match) = ec1
-                        .as_ref()
-                        .and_then(|v| v.best_match)
-                        .or_else(|| ec2.as_ref().and_then(|v| v.best_match))
-                    && let Some(hex) = super::bias_hexamer_for_match(index, best_match)
-                {
-                    bias_counts.record(hex);
-                }
+                mates::observe_bias(index, pair, &mut bias, options);
 
                 reads_aligned += 1;
                 if let Some(trace) = final_trace.as_mut() {
@@ -1023,39 +692,5 @@ fn ec_for_read_naive(index: &KmerEcIndex, seq: &[u8]) -> Option<Vec<u32>> {
         None
     } else {
         Some(current)
-    }
-}
-
-#[cfg(test)]
-mod fragment_sampling_tests {
-    use super::*;
-
-    #[test]
-    fn concurrent_batches_use_remaining_goal_and_may_overshoot() {
-        let sampler = FragmentLengthSampler::new(10_000);
-        sampler.submit(9_700);
-        let first = sampler.remaining();
-        let concurrent = sampler.remaining();
-        assert_eq!(first, 300);
-        assert_eq!(concurrent, 300);
-        sampler.submit(first);
-        assert_eq!(sampler.remaining(), 0);
-        sampler.submit(concurrent);
-        assert_eq!(
-            sampler
-                .observations
-                .load(std::sync::atomic::Ordering::Relaxed),
-            10_300
-        );
-        assert_eq!(sampler.remaining(), 0);
-    }
-
-    #[test]
-    fn short_batches_preserve_unused_quota() {
-        let sampler = FragmentLengthSampler::new(10_000);
-        sampler.submit(12);
-        assert_eq!(sampler.remaining(), 9_988);
-        sampler.submit(0);
-        assert_eq!(sampler.remaining(), 9_988);
     }
 }

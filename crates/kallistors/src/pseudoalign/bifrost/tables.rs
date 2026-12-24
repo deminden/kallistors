@@ -9,9 +9,8 @@
 //!
 //! The transcript lists are packed (see `packed`) and stored once each.
 
-use super::ec_storage::{
-    BlockRoom, BlockRooms, CompactEcBlock, FlatEcBlocks, MOST_ROOM, room_code,
-};
+use super::block_annotations::{BlockRoom, BlockRooms, MOST_ROOM, room_code};
+use super::ec_storage::{CompactEcBlock, FlatEcBlocks};
 use super::*;
 use crate::pseudoalign::core::{FilterBlock, KmerFilter, block_rooms, packed_lists_allowed};
 use crate::pseudoalign::{PseudoalignOptions, packed};

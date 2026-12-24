@@ -1,6 +1,6 @@
 //! Pair ECs and fragment lengths without diagnostic traces or placement output.
 
-use super::{BifrostIndex, PseudoalignOptions, ReadEc, Strand};
+use super::{BifrostIndex, PseudoalignOptions, Strand};
 
 pub struct PairedCountingResult {
     pub ec: Vec<u32>,
@@ -16,33 +16,11 @@ pub fn ec_for_pair_bifrost_counting(
     strand: Strand,
     options: PseudoalignOptions,
 ) -> Option<PairedCountingResult> {
-    let scan = |sequence: &[u8], first| {
-        let mut read = super::ec_for_read_bifrost_single(index, sequence, strand, options)?;
-        if let Some(mode) = options.strand_specific {
-            let comprehensive = options.do_union || options.no_jump || index.use_shade;
-            if let Some(filtered) =
-                super::apply_strand_filter(index, &read, mode, first, comprehensive, &mut None, b"")
-            {
-                read.hard_reject_pair |= filtered.is_empty();
-                read.ec = filtered;
-            }
-        }
-        Some(read)
-    };
-    let mut a: Option<ReadEc> = scan(left, true);
-    let mut b: Option<ReadEc> = scan(right, false);
-    // A mate with no evidence permits the other's EC. Contradictory evidence
-    // rejects the whole pair, so check the rejection flag before dropping empties.
-    if a.as_ref().is_some_and(|v| v.hard_reject_pair)
-        || b.as_ref().is_some_and(|v| v.hard_reject_pair)
-    {
+    let scan =
+        |sequence: &[u8]| super::ec_for_read_bifrost_single(index, sequence, strand, options);
+    let (mut a, mut b) = (scan(left), scan(right));
+    if !super::paired::mates::settle(index, [&mut a, &mut b], options, &mut None, [b"", b""]) {
         return None;
-    }
-    if a.as_ref().is_some_and(|v| v.ec.is_empty()) {
-        a = None;
-    }
-    if b.as_ref().is_some_and(|v| v.ec.is_empty()) {
-        b = None;
     }
     let mut ec = Vec::new();
     match (&a, &b) {

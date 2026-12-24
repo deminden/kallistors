@@ -12,8 +12,10 @@ pub(crate) fn encoded_unitigs_for_test(
 ) -> EncodedUnitigs {
     precompute_encoded_unitigs(unitigs, km_unitigs, g, None)
 }
+mod block_annotations;
 mod decoding;
 mod ec_storage;
+mod minz_positions;
 mod positional_arena;
 mod positional_parallel;
 use positional_arena::{EcBlocksBuilder, OwnedEcBlocks};
@@ -24,6 +26,7 @@ mod loader_probe;
 mod tables;
 pub use tables::{fast_tables_path, load_with_fast_tables, write_fast_tables};
 
+use block_annotations::BlockStrands;
 use buckets::{
     UnitigBlockState, advance_unitig_state, build_kmer_pos_index, populate_kmer_minimizer_counts,
     populate_kmer_minimizer_storage, populate_unitig_minimizer_counts,
@@ -34,13 +37,12 @@ use decoding::append_compressed_words;
 use decoding::{append_buffered_compressed, decode_compressed_sequence, decode_kmer};
 #[cfg(test)]
 use ec_storage::FlatEcBlocks;
-use ec_storage::{
-    BlockStrands, FlatEcIndex, MinzOffsets, MinzPositionIndex, Node, SelectiveFallbackKmerIndex,
-};
+use ec_storage::{FlatEcIndex, Node, SelectiveFallbackKmerIndex};
 #[cfg(test)]
 use encoded::EncodedSequence;
 use encoded::{EncodedBaseStore, SequenceMetadata};
 use loader::build_bifrost_index_with_positions_threaded_impl;
+use minz_positions::{MinzOffsets, MinzPositionIndex};
 
 #[path = "bifrost/positions.rs"]
 mod load_positions;

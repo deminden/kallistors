@@ -171,6 +171,58 @@ impl FastScannerScratch {
     }
 }
 
+/// Lend `scan` this thread's lookup cache and cleared scratch memory.
+#[inline(always)]
+fn with_scanner<T>(scan: impl FnOnce(&mut MphfLookupCache, &mut FastScannerScratch) -> T) -> T {
+    super::runtime::with_mphf_lookup_cache(|cache| {
+        // Reuse one heap owner instead of moving three Vec headers twice.
+        // Default recovery preserves usability after an unwinding scanner.
+        let mut scratch = cache.scan_scratch.take().unwrap_or_default();
+        scratch.clear();
+        let result = scan(cache, &mut scratch);
+        cache.scan_scratch = Some(scratch);
+        result
+    })
+}
+
+/// As `with_scanner`, with the pairs of `pairs` in place for a batch of reads.
+/// `scan` also gets the known answers, if reads may be answered by them, and
+/// whether looking ahead in the batch pays.
+#[inline(always)]
+fn with_batch_scanner<'index>(
+    index: &'index BifrostIndex,
+    reuse: bool,
+    pairs: &mut ScopedEcPairs<'index>,
+    scan: impl FnOnce(&mut MphfLookupCache, &mut FastScannerScratch, Option<&SeenReads>, bool),
+) {
+    with_scanner(|cache, scratch| {
+        let pair_scope_entered = pairs.enter(index, &mut scratch.pairs);
+        let ahead = index.k == 31
+            && index.g == 23
+            && cache.prefetch_match_capacity()
+            && !super::runtime::env_flag(
+                &super::runtime::DISABLE_MATCH_CACHE,
+                "KALLISTORS_DISABLE_MATCH_CACHE",
+            );
+        if reuse && ahead {
+            std::mem::swap(pairs.reuse(), &mut scratch.reuse);
+        }
+        let table = scratch
+            .reuse
+            .as_ref()
+            .map(|reuse| std::sync::Arc::clone(&reuse.table));
+        scan(cache, scratch, table.as_deref(), ahead);
+        if reuse && ahead {
+            std::mem::swap(pairs.reuse(), &mut scratch.reuse);
+        }
+        if pair_scope_entered {
+            pairs.leave(&mut scratch.pairs);
+        } else {
+            scratch.pairs = None;
+        }
+    });
+}
+
 pub(crate) fn ec_for_read_bifrost_fast(
     index: &BifrostIndex,
     seq: &[u8],
@@ -178,33 +230,16 @@ pub(crate) fn ec_for_read_bifrost_fast(
     dbg: Option<&mut ReadDebugState>,
     options: PseudoalignOptions,
 ) -> Option<ReadEc> {
-    super::runtime::with_mphf_lookup_cache(|cache| {
-        // Reuse one heap owner instead of moving three Vec headers twice.
-        // Default recovery preserves usability after an unwinding scanner.
-        let mut scratch = cache.scan_scratch.take().unwrap_or_default();
-        scratch.clear();
+    with_scanner(|cache, scratch| {
         let result = if dbg.is_some() {
             ec_for_read_bifrost_fast_with_cache::<true, false, true>(
-                index,
-                seq,
-                strand,
-                dbg,
-                options,
-                cache,
-                &mut scratch,
+                index, seq, strand, dbg, options, cache, scratch,
             )
         } else {
             ec_for_read_bifrost_fast_with_cache::<false, false, true>(
-                index,
-                seq,
-                strand,
-                dbg,
-                options,
-                cache,
-                &mut scratch,
+                index, seq, strand, dbg, options, cache, scratch,
             )
         };
-        cache.scan_scratch = Some(scratch);
         result.map(BorrowedReadEc::into_owned)
     })
 }
@@ -216,22 +251,10 @@ pub(super) fn ec_for_read_bifrost_fast_counting_borrowed<'index, const PLACEMENT
     strand: Strand,
     options: PseudoalignOptions,
 ) -> Option<BorrowedReadEc<'index>> {
-    super::runtime::with_mphf_lookup_cache(|cache| {
-        // Reuse one heap owner instead of moving three Vec headers twice.
-        // Default recovery preserves usability after an unwinding scanner.
-        let mut scratch = cache.scan_scratch.take().unwrap_or_default();
-        scratch.clear();
-        let result = ec_for_read_bifrost_fast_with_cache::<false, true, PLACEMENT>(
-            index,
-            seq,
-            strand,
-            None,
-            options,
-            cache,
-            &mut scratch,
-        );
-        cache.scan_scratch = Some(scratch);
-        result
+    with_scanner(|cache, scratch| {
+        ec_for_read_bifrost_fast_with_cache::<false, true, PLACEMENT>(
+            index, seq, strand, None, options, cache, scratch,
+        )
     })
 }
 
@@ -254,24 +277,7 @@ pub(crate) fn try_single_counting_batch<'index>(
         return false;
     }
     super::runtime::ensure_cache_context(index);
-    super::runtime::with_mphf_lookup_cache(|cache| {
-        let mut scratch = cache.scan_scratch.take().unwrap_or_default();
-        let pair_scope_entered = pairs.enter(index, &mut scratch.pairs);
-        let prefetch = index.k == 31
-            && index.g == 23
-            && cache.prefetch_match_capacity()
-            && !super::runtime::env_flag(
-                &super::runtime::DISABLE_MATCH_CACHE,
-                "KALLISTORS_DISABLE_MATCH_CACHE",
-            );
-        if prefetch {
-            std::mem::swap(pairs.reuse(), &mut scratch.reuse);
-        }
-        let table = scratch
-            .reuse
-            .as_ref()
-            .map(|reuse| std::sync::Arc::clone(&reuse.table));
-        let table = table.as_deref();
+    with_batch_scanner(index, true, pairs, |cache, scratch, table, prefetch| {
         let mut ahead = Lookahead::<1>::new();
         if prefetch {
             for idx in 0..lookahead::DEPTH.min(batch.len()) {
@@ -301,13 +307,7 @@ pub(crate) fn try_single_counting_batch<'index>(
             scratch.clear();
             [scratch.first] = first;
             let ec = ec_for_read_bifrost_fast_with_cache::<false, true, true>(
-                index,
-                record.seq,
-                strand,
-                None,
-                options,
-                cache,
-                &mut scratch,
+                index, record.seq, strand, None, options, cache, scratch,
             )
             .map_or(std::borrow::Cow::Borrowed(&[][..]), &filter);
             let mut list = None;
@@ -322,15 +322,6 @@ pub(crate) fn try_single_counting_batch<'index>(
             }
             count(list.unwrap_or(&ec), list.is_some());
         }
-        if prefetch {
-            std::mem::swap(pairs.reuse(), &mut scratch.reuse);
-        }
-        if pair_scope_entered {
-            pairs.leave(&mut scratch.pairs);
-        } else {
-            scratch.pairs = None;
-        }
-        cache.scan_scratch = Some(scratch);
     });
     true
 }
@@ -397,26 +388,9 @@ fn paired_counting_batch_with_cache<'index, const PLACEMENT: bool>(
         Option<&mut Reuse>,
     ),
 ) {
-    super::runtime::with_mphf_lookup_cache(|cache| {
-        let mut scratch = cache.scan_scratch.take().unwrap_or_default();
-        let pair_scope_entered = pairs.enter(index, &mut scratch.pairs);
-        let prefetch = index.k == 31
-            && index.g == 23
-            && cache.prefetch_match_capacity()
-            && !super::runtime::env_flag(
-                &super::runtime::DISABLE_MATCH_CACHE,
-                "KALLISTORS_DISABLE_MATCH_CACHE",
-            );
-        // Answers do not include placements, so a run that still samples
-        // fragment lengths maps every read.
-        if reuse && prefetch {
-            std::mem::swap(pairs.reuse(), &mut scratch.reuse);
-        }
-        let table = scratch
-            .reuse
-            .as_ref()
-            .map(|reuse| std::sync::Arc::clone(&reuse.table));
-        let table = table.as_deref();
+    // Answers do not include placements, so a run that still samples
+    // fragment lengths maps every read.
+    with_batch_scanner(index, reuse, pairs, |cache, scratch, table, prefetch| {
         let end = range.end;
         let mut ahead = Lookahead::<2>::new();
         // SAFETY: only called with positions inside the validated range.
@@ -449,13 +423,7 @@ fn paired_counting_batch_with_cache<'index, const PLACEMENT: bool>(
                 scratch.clear();
                 scratch.first = first[mate];
                 let mut read = ec_for_read_bifrost_fast_with_cache::<false, true, PLACEMENT>(
-                    index,
-                    seq,
-                    strand,
-                    None,
-                    options,
-                    cache,
-                    &mut scratch,
+                    index, seq, strand, None, options, cache, scratch,
                 )
                 .map(|read| match options.strand_specific {
                     Some(mode) => read.filter_strand(index, mode, mate == 0),
@@ -484,15 +452,6 @@ fn paired_counting_batch_with_cache<'index, const PLACEMENT: bool>(
             let b = answer(1);
             count(a, b, scratch.reuse.as_mut());
         }
-        if reuse && prefetch {
-            std::mem::swap(pairs.reuse(), &mut scratch.reuse);
-        }
-        if pair_scope_entered {
-            pairs.leave(&mut scratch.pairs);
-        } else {
-            scratch.pairs = None;
-        }
-        cache.scan_scratch = Some(scratch);
     });
 }
 

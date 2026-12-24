@@ -20,55 +20,19 @@ pub fn trace_read_pair_bifrost(
     let mut ec2 =
         super::super::ec_for_read_bifrost(index, right_seq, strand, Some(&mut dbg2), options);
 
-    if let Some(mode) = options.strand_specific {
-        let comprehensive = options.do_union || options.no_jump || index.use_shade;
-        if let Some(read_ec) = ec1.as_mut()
-            && let Some(filtered) = super::super::apply_strand_filter(
-                index,
-                read_ec,
-                mode,
-                true,
-                comprehensive,
-                &mut None,
-                b"",
-            )
-        {
-            read_ec.hard_reject_pair |= filtered.is_empty();
-            read_ec.ec = filtered;
-        }
-        if let Some(read_ec) = ec2.as_mut()
-            && let Some(filtered) = super::super::apply_strand_filter(
-                index,
-                read_ec,
-                mode,
-                false,
-                comprehensive,
-                &mut None,
-                b"",
-            )
-        {
-            read_ec.hard_reject_pair |= filtered.is_empty();
-            read_ec.ec = filtered;
-        }
-    }
-
-    let mut left_reason_override = None;
-    let mut right_reason_override = None;
-    if ec1.as_ref().is_some_and(|v| v.ec.is_empty())
-        && ec1.as_ref().is_some_and(|v| !v.hard_reject_pair)
-    {
-        left_reason_override = Some(DebugFailReason::EmptyEc);
-        ec1 = None;
-    }
-    if ec2.as_ref().is_some_and(|v| v.ec.is_empty())
-        && ec2.as_ref().is_some_and(|v| !v.hard_reject_pair)
-    {
-        right_reason_override = Some(DebugFailReason::EmptyEc);
-        ec2 = None;
-    }
-
-    let hard_reject_pair = ec1.as_ref().is_some_and(|v| v.hard_reject_pair)
-        || ec2.as_ref().is_some_and(|v| v.hard_reject_pair);
+    let mapped = [ec1.is_some(), ec2.is_some()];
+    let hard_reject_pair = !super::super::paired::mates::settle(
+        index,
+        [&mut ec1, &mut ec2],
+        options,
+        &mut None,
+        [b"", b""],
+    );
+    let emptied = |mapped: bool, now: &Option<ReadEc>| {
+        (mapped && now.is_none()).then_some(DebugFailReason::EmptyEc)
+    };
+    let mut left_reason_override = emptied(mapped[0], &ec1);
+    let mut right_reason_override = emptied(mapped[1], &ec2);
 
     let mut merged = Vec::new();
     let mut had_offlist = false;
