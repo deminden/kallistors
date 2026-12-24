@@ -213,7 +213,7 @@ pub fn run(args: QuantArgs) -> Result<()> {
     )
     .map_err(|err| anyhow!("pseudoalign failed: {err}"))?;
     let tables = kallistors::pseudoalign::index_tables_path(&args.index);
-    if !classic && index.k == 31 && !index.use_shade && !tables.exists() {
+    if !classic && !tables.exists() && index.supports_tables() {
         eprintln!(
             "[quant] this index loads faster after: kallistors index-tables -i {}",
             args.index.display()

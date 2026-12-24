@@ -5,7 +5,7 @@ mod budget;
 mod kmer_filter;
 mod match_cache;
 mod minimizer_cache;
-pub(crate) use kmer_filter::{Block as FilterBlock, KmerFilter};
+pub(crate) use kmer_filter::{Block as FilterBlock, KmerFilter, graph_kmers, worth_building};
 
 use block_cache::{BlockLookupCache, BlockLookupCacheEntry};
 use budget::MATCH_CACHE_DEFAULT_ENTRIES;

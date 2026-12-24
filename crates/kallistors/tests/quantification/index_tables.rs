@@ -125,4 +125,11 @@ fn index_writes_tables_unless_told_not_to_and_quant_picks_its_engine() {
     assert!(quantify(&["-b", "2"]).contains("classic engine"));
     let bias = ["--bias", "--transcripts", fasta.to_str().unwrap()];
     assert!(quantify(&bias).contains("classic engine"));
+
+    // An index that cannot have tables is still built and used.
+    fs::remove_file(&tables).unwrap();
+    let log = run(&[&["index", "-k", "21"], &target[..]].concat(), &[&fasta]);
+    assert!(log.contains("builds its lookup tables"), "{log}");
+    assert!(!tables.exists());
+    assert!(!quantify(&[]).contains("index-tables"));
 }

@@ -94,7 +94,9 @@ do not change its results. The index itself has the format of kallisto and does 
 - If the index was replaced, `quant` reports that the old tables do not belong to it and ignores
   them. Run `index-tables` again.
 
-Amino-acid indexes, indexes with a k-mer size other than 31 and those with shades have no tables.
+Some indexes have no tables, and `quant` loads them as before: those with more than 537 million
+k-mers, such as the human mature-plus-nascent reference, amino-acid indexes, indexes with a k-mer size
+other than 31 and those with shades.
 
 ### Bootstrap samples
 

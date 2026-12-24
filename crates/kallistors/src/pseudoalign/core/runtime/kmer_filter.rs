@@ -17,8 +17,19 @@ const PROBES: u32 = 6;
 /// and adds several GiB.
 const MAX_KMERS: usize = 1 << 29;
 
-fn worth_building(kmers: usize) -> bool {
+pub(crate) fn worth_building(kmers: usize) -> bool {
     kmers <= MAX_KMERS
+}
+
+/// K-mers of the graph's unitigs and KM sequences.
+pub(crate) fn graph_kmers(
+    encoded: &crate::pseudoalign::bifrost::EncodedUnitigs,
+    k: usize,
+) -> Option<usize> {
+    let unitigs = &encoded.unitig_bases;
+    (0..unitigs.count()).try_fold(encoded.km_bases.count(), |kmers, id| {
+        Some(kmers + unitigs.len(id)?.saturating_sub(k - 1))
+    })
 }
 
 #[derive(Clone, Copy, Default)]
@@ -89,11 +100,7 @@ impl KmerFilter {
         let km = &encoded.km_bases;
         let count = unitigs.count();
         let km_count = km.count();
-        let mut windows = 0usize;
-        for id in 0..count {
-            windows += unitigs.len(id)?.saturating_sub(k - 1);
-        }
-        windows += km_count + abundant.len();
+        let windows = graph_kmers(encoded, k)? + abundant.len();
         if !worth_building(windows) {
             return None;
         }

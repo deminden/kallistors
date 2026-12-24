@@ -12,7 +12,9 @@
 use super::block_annotations::{BlockRoom, BlockRooms, MOST_ROOM, room_code};
 use super::ec_storage::{CompactEcBlock, FlatEcBlocks};
 use super::*;
-use crate::pseudoalign::core::{FilterBlock, KmerFilter, block_rooms, packed_lists_allowed};
+use crate::pseudoalign::core::{
+    FilterBlock, KmerFilter, block_rooms, graph_kmers, packed_lists_allowed, worth_building,
+};
 use crate::pseudoalign::{PseudoalignOptions, packed};
 use crate::util::memory::{Plain, zeroed};
 use std::io::Write;
@@ -62,6 +64,23 @@ const LAYOUT_WORDS: usize = std::mem::size_of::<Layout>() / 8;
 const ARRAYS: usize = 13;
 const HEADER: usize = 1 + LAYOUT_WORDS + ARRAYS;
 
+/// The k-mer size of indexes with tables.
+const K: usize = 31;
+
+fn unsupported() -> Error {
+    Error::UnsupportedFeature("tables for this index".into())
+}
+
+impl BifrostIndex {
+    /// Whether `write_index_tables` can write tables for this index.
+    pub fn supports_tables(&self) -> bool {
+        self.k == K
+            && !self.use_shade
+            && self.transcript_lengths.len() <= packed::TRANSCRIPTS
+            && graph_kmers(&self.encoded_unitigs, K).is_some_and(worth_building)
+    }
+}
+
 fn invalid(what: &str) -> Error {
     Error::InvalidFormat(format!("index tables: {what}"))
 }
@@ -109,9 +128,14 @@ fn survey(path: &Path) -> Result<(Layout, Vec<u64>)> {
     let k = i64::from(read_i32_le(&mut reader)?);
     let _g = read_i32_le(&mut reader)?;
     let unitigs = read_u64_le(&mut reader)?;
+    let mut kmers = 0;
     for _ in 0..unitigs {
         let len = read_u64_le(&mut reader)?;
+        kmers += len.saturating_sub(K as u64 - 1) as usize;
         reader.seek_relative(len.div_ceil(4) as i64)?;
+    }
+    if k != K as i64 || !worth_building(kmers) {
+        return Err(unsupported());
     }
     let km_unitigs = reader.stream_position()?;
     let ordinary = unitigs + read_u64_le(&mut reader)?;
@@ -184,10 +208,11 @@ fn pack_lists(blocks: &FlatEcBlocks, values: &[u32]) -> (FlatEcBlocks, Vec<u32>)
 /// Write the tables of an index to `index_tables_path(index)`; returns the
 /// size of the file.
 pub fn write_index_tables(path: &Path, threads: usize) -> Result<u64> {
-    let unsupported = || Error::UnsupportedFeature("tables for this index".into());
     if cfg!(target_endian = "big") {
         return Err(unsupported());
     }
+    // Refuses most indexes that cannot have tables before they are loaded.
+    let (mut layout, tasks) = survey(path)?;
     let index = build_bifrost_index_with_positions_threaded_impl(
         path,
         true,
@@ -197,7 +222,6 @@ pub fn write_index_tables(path: &Path, threads: usize) -> Result<u64> {
         false,
         true,
     )?;
-    let (mut layout, tasks) = survey(path)?;
     let (
         SequenceMetadata::Compact(metadata),
         Some(states),
@@ -225,7 +249,7 @@ pub fn write_index_tables(path: &Path, threads: usize) -> Result<u64> {
         return Err(unsupported());
     };
     let bases = &index.encoded_unitigs.unitig_bases.values;
-    if index.k != 31 || bases.len() > i32::MAX as usize {
+    if bases.len() > i32::MAX as usize {
         return Err(unsupported());
     }
     let mut more_blocks = Vec::new();
