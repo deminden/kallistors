@@ -29,12 +29,16 @@ separate compatibility checks.
   are recognized but return an unsupported-feature error.
 - General long-read quantification and fusion detection are not implemented.
 
+- `quant` has a default and a classic engine with the same mapping rules and EM rounds. See
+  [their differences](usage.md#default-and-classic-engine).
+
 ## Indexes
 
 The Rust builder supports nucleotide transcript FASTA and amino-acid BUS indexes (`index --aa`).
 It is checked against standard upstream builds using `MAX_KMER_SIZE=32`.
 Distinguish mode, genomic D-list construction and nonstandard upstream compile-time k-mer widths
-are outside its supported surface. See [index format](index_format_notes.md) for layout and
+are outside its supported surface. Indexes that kallisto built with a D-list can be used for
+mapping and quantification. See [index format](index_format_notes.md) for layout and
 platform assumptions. Format-compatible indexes need not be byte-identical.
 
 ## BUS

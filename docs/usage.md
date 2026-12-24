@@ -57,33 +57,44 @@ kallistors quant -i transcripts.idx -o counts -t 8 --rf-stranded \
 The same strand flags apply to single-end reads together with `--single -l MEAN -s SD`.
 Choose only one strand flag; omit both for an unstranded library.
 
-### Fast mode
+### Default and classic engine
 
-`quant --fast` runs the same mapping rules and the same EM rounds with faster code. It is an
-opt-in mode because two of its steps are not bit-for-bit those of the default engine:
+Version 0.8 has a new default engine for `quant`. It applies the same mapping rules and runs
+the same EM rounds as earlier versions, in less time and memory. Two of its steps are not
+bit-for-bit those of earlier versions:
 
 - **EM arithmetic.** Sums are taken in another order. In validation, estimated counts differed
-  from the default engine by at most 1.5e-8 reads.
+  from the classic engine by at most 1.5e-8 reads.
 - **Repeated reads.** A read whose bases repeat an earlier read is counted like that one. Reads
   are compared by 64 bits of a hash, so two different reads are mistaken for each other with a
   probability of 2<sup>-63</sup> per comparison. This needs more than one thread.
 
-Equivalence classes and their counts were identical to the default engine in every validated
-library. `--fast` cannot be combined with `--bias` or `--bootstrap-samples`. In `abundance.h5`,
-estimated counts and effective lengths are stored without compression.
+Equivalence classes and their counts were identical in every validated library.
 
-Most of the time to load an index goes into tables that are the same every time. Store them
-once beside the index, and `quant --fast` loads them instead:
+`quant --classic` runs the engine of version 0.7 instead, for example to continue a study with
+the exact numbers of earlier runs. `--bias` and `--bootstrap-samples` are only available there
+and select it by themselves; `quant` reports that.
 
-```bash
-kallistors index-tables -i transcripts.idx -t 8
-kallistors quant --fast -t 8 -i transcripts.idx -o output reads_1.fastq.gz reads_2.fastq.gz
-```
+### Lookup tables beside an index
 
-This writes `transcripts.idx.fast`, which is about as large as the index (1.2 GB for GENCODE v50)
-and does not change results. The tables also need less memory than those that are built from the
-index. The index itself stays necessary and unchanged. If the index is
-replaced, the old tables are reported and ignored; run `index-tables` again.
+Most of the time to load an index goes into tables that are the same every time. `kallistors
+index` therefore stores them beside the index, as `transcripts.idx.tables`, and `quant` loads them.
+They are about as large as the index (1.2 GB for GENCODE v50), reduce the memory of `quant` and
+do not change its results. The index itself has the format of kallisto and does not depend on them.
+
+- Skip them with `kallistors index --no-tables`, for example if disk space matters more.
+- Add them to an index from kallisto or an earlier version:
+
+  ```bash
+  kallistors index-tables -i transcripts.idx -t 8
+  ```
+
+- Keep the two files together when you move or copy an index. Without the tables, `quant` works as
+  well and builds them in memory each time.
+- If the index was replaced, `quant` reports that the old tables do not belong to it and ignores
+  them. Run `index-tables` again.
+
+Amino-acid indexes, indexes with a k-mer size other than 31 and those with shades have no tables.
 
 ### Bootstrap samples
 

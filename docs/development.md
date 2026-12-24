@@ -410,19 +410,19 @@ See the benchmark guide for runnable commands, manifests, trimming and reporting
 | CLI orchestration | `commands/{quant,pseudoalign,bus}.rs` |
 | Graph construction | `index/graph_build.rs` coordinates `graph_build/{collection,compaction,joins,locations,payloads,minimizers}.rs` |
 | Exact graph lookup and edge storage | `index/graph_build/{lookup,edges,keys,relative_edges,sparse_locations}.rs` |
-| Index loading | `pseudoalign/bifrost.rs` exposes constructors; `bifrost/{loader,encoded,ec_storage,buckets,decoding}.rs` own loading, storage and decoding; `bifrost/tables.rs` writes and reads the optional tables beside an index |
+| Index loading | `pseudoalign/bifrost.rs` exposes constructors; `bifrost/{loader,encoded,ec_storage,block_annotations,minz_positions,buckets,decoding}.rs` own loading, storage and decoding; `bifrost/tables.rs` writes and reads the optional tables beside an index |
 | Native index codecs | `index/{binary,bitmap,hashing}.rs` share integer encoding, bitmap decoding and exact minimizer hashing; native and portable-compatible bitmap policies remain explicit |
 | MPHF storage and construction | `index/bifrost.rs` owns lookup storage; `index/writer/mphf.rs` owns native MPHF construction and serialization |
-| Read matching | `pseudoalign/core/fast/{matching,rescue,scanner,lookahead}.rs`; `pseudoalign/ec_blocks.rs` intersects transcript lists with vectors, `pseudoalign/packed.rs` holds the bit-set lists of the fast tables; `core/read.rs` dispatches to the fast path or `read/{probe,general,finish}.rs` for ordered general probes, scanning and final EC folding |
+| Read matching | `pseudoalign/core/fast/{matching,rescue,scanner,lookahead}.rs`; `pseudoalign/ec_blocks.rs` intersects transcript lists with vectors, `pseudoalign/packed.rs` holds the bit-set lists of the index tables; `core/read.rs` dispatches to the fast path or `read/{probe,general,finish}.rs` for ordered general probes, scanning and final EC folding |
 | Worker caches and ownership | `pseudoalign/core/runtime.rs` owns thread-local context; `runtime/{match_cache,minimizer_cache,block_cache,budget}.rs` own cache records, lookup policies and scoped allocation |
-| Reuse of repeated reads and list intersections in fast mode | `pseudoalign/core/fast/seen.rs` |
-| Single/paired counting and sampling | `pseudoalign/{single,paired}.rs`; single-end fragment/strand filtering is shared across serial and batched counting |
-| Threaded input and EC aggregation | `pseudoalign/threaded.rs` |
+| Reuse of repeated reads and list intersections by the default engine of `quant` | `pseudoalign/core/fast/seen.rs` |
+| Single/paired counting and sampling | `pseudoalign/{single,paired}.rs`; `paired/mates.rs` has the rules for the two mates of a pair and `paired/sampling.rs` the fragment quota; single-end fragment/strand filtering is shared across serial and batched counting |
+| Threaded input and EC aggregation | `pseudoalign/threaded.rs`; `threaded/paired_batches.rs` cuts pairs into sampling buffers and orders their quotas |
 | EC dumps, minimizer lookup and read traces | `pseudoalign/diagnostics/{ec_dump,minimizer,tracing,paired}.rs` |
-| EM scheduling and arithmetic | `quant/mod.rs` coordinates `quant/work.rs`; `quant/components.rs` groups independent components and `components/{scalar,parallel}.rs` schedule their exact updates |
-| Opt-in fast EM | `quant/fast.rs`; `quant/fast/kernel.rs` holds its loops for each instruction set, `quant/fast/team.rs` the threads of a large component |
+| Classic EM: scheduling and arithmetic | `quant/mod.rs` coordinates `quant/work.rs`; `quant/components.rs` groups independent components and `components/{scalar,parallel}.rs` schedule their exact updates |
+| Default EM | `quant/grouped/mod.rs` runs the rounds; `grouped/pack.rs` packs classes, `grouped/component.rs` finds, updates and splits components, `grouped/kernel.rs` holds the loops for each instruction set and `grouped/team.rs` the threads of a large component |
 | Fragment/bias models, input and bootstraps | `quant/{models,input,bootstrap}.rs`; `quant/bootstrap/sampling.rs` owns the shared exact sampling plan |
-| Abundance TSV/HDF5 and run metadata | `quant/output/{tsv,hdf5,metadata}.rs` |
+| Abundance TSV/HDF5 and run metadata | `quant/output/{tsv,hdf5,metadata}.rs`; `output/late_counts.rs` prepares the HDF5 file beside the EM |
 | BUS configuration, tags and general alignment | `commands/bus/{configuration,tags,alignment}.rs` |
 | BUS FASTQ/BAM input, records and technology definitions | `commands/bus/{input,bam_input,output,technology}.rs` |
 | BUS packed input, ordered parallel counting and bounded reader shutdown | `commands/bus/fast.rs`; `bus/{normalized,bam_counting,counting}.rs` share mapping for compound FASTQ and BAM input |

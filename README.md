@@ -202,7 +202,7 @@ construction, paired-end quantification, threading and fragment sampling.
   [Salmon/piscem](docs/salmon-piscem-results.md), [original kallisto](docs/kallisto-comparison-results.md)
   and [mapping-only tools](docs/mapping-comparison-results.md).
 - [Development guide](docs/development.md): Rust API examples, testing, debugging and source layout.
-- [Release notes](docs/releases/0.7.0.md).
+- [Release notes](docs/releases/0.8.0.md).
 
 ## Contributing
 

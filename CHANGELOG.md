@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.8.0
+
+See the [0.8.0 release notes](docs/releases/0.8.0.md).
+
+### Changed
+
+- `quant` has a new default engine. In the measurements for this release it was @PE@x (paired-end) and
+  @SE@x (single-end) as fast as 0.7.0 and used less memory. Equivalence classes were identical in all
+  validated libraries; estimated counts differed by at most 1.5e-8 reads.
+- `quant --classic` runs the engine of 0.7. `--bias` and `--bootstrap-samples` select it by themselves.
+- `index` also writes lookup tables, `<index>.tables`, that `quant` loads instead of building them.
+  They roughly double the disk space of an index; `--no-tables` leaves them out. The index
+  file is unchanged.
+
+### Fixed
+
+- Indexes that kallisto built with a D-list (`kallisto index --d-list`) can be loaded. Earlier versions
+  stopped with an error. All k-mers of a read are compared with the D-list, as in kallisto.
+
+### Added
+
+- `index-tables` writes the tables for an existing index.
+- Library: `em_quantify_grouped`, `effective_lengths`, `PreparedH5`, `write_index_tables`,
+  `load_with_tables`, `index_tables_path`, and the option `PseudoalignOptions::reuse_repeated_reads`.
+
 ## 0.7.1
 
 See the [0.7.1 release notes](docs/releases/0.7.1.md).

@@ -29,9 +29,9 @@ Together with table rounding, this keeps each worker's effective table at
 128 MiB from five workers upward on 64-bit targets. Arithmetic and addressability
 are checked before allocating or starting workers.
 
-`quant --fast` maps a repeated read only once and therefore looks up fewer k-mers
-again. Its automatic allowance is 256 MiB for up to eight workers, 512 MiB for
-9–16 and so on.
+The default engine of `quant` maps a repeated read only once and therefore looks up
+fewer k-mers again. Its automatic allowance is 256 MiB for up to eight workers, 512 MiB
+for 9–16 and so on. The table above applies to `quant --classic` and `pseudoalign`.
 
 These defaults are an allocation policy. They do not imply measured speed gains
 at every thread count or on every dataset. The shared table starts small

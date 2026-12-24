@@ -29,7 +29,7 @@ Observed binary layout (little-endian on x86_64):
     - head k-mer string, length `k` bytes (ASCII)
     - `uint32_t node_size`
     - `node_size` bytes: serialized `Node`
-11. `int num_trans`
+11. `int num_trans`, plus `dlist_size` if the index has a D-list
 12. `num_trans` x `int` transcript lengths
 13. `num_trans` x (`size_t name_len` + `name_len` bytes) transcript names
 14. `size_t onlist_size`
@@ -70,3 +70,11 @@ supported.
   to upstream `kallisto index` output.
 - Amino-acid BUS indexes are supported with `index --aa`; distinguish mode, d-list-specific
   indexes and nonstandard upstream compile-time layouts remain outside the current builder surface.
+
+## Lookup tables beside an index
+
+`kallistors index` and `index-tables` write `<index>.tables`. This file is not part of the kallisto
+format: other programs do not need it, and it holds nothing that cannot be computed from the index.
+It starts with a magic number that changes with its layout and with the size and a sampled hash of
+the index, so that tables of another index or version are recognized and ignored. A file that was cut
+short is an error. The arrays follow as they lie in memory on little-endian machines.
