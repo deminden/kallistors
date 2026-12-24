@@ -1,13 +1,13 @@
 //! Quantification routines (EM over ECs with optional sequence bias).
 
 mod bootstrap;
-mod fast;
+mod grouped;
 mod input;
 mod models;
 mod work;
 
 pub use bootstrap::{bootstrap_quantify, bootstrap_quantify_threaded};
-pub use fast::em_quantify_fast;
+pub use grouped::em_quantify_grouped;
 pub use input::{load_ec_counts, load_transcript_sequences};
 use models::{
     calc_eff_lens, empirical_frag_lens_by_transcript, mean_frag_lens_by_transcript,
@@ -37,7 +37,7 @@ mod components;
 use compact_ids::CompactTranscriptIds;
 mod output;
 pub use output::{
-    H5QuantOutput, H5Template, RunInfo, write_abundance_h5, write_abundance_tsv,
+    H5QuantOutput, PreparedH5, RunInfo, write_abundance_h5, write_abundance_tsv,
     write_abundance_tsv_from_parts, write_abundance_tsv_from_parts_threaded,
 };
 
@@ -180,6 +180,47 @@ impl std::ops::Deref for QuantInput<'_> {
     }
 }
 
+fn check_input(input: &EcCountsInput, num_trans: usize) -> Result<()> {
+    if num_trans == 0 {
+        return Err(Error::InvalidFormat("no transcripts provided".into()));
+    }
+    if input.ec_list.classes.len() != input.counts.len() {
+        return Err(Error::InvalidFormat(
+            "EC list and counts length mismatch".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// The mean length of the fragments that fit each transcript, from observed
+/// lengths or the Gaussian model, and the effective lengths that follow.
+fn fragment_model(
+    transcript_lengths: &[u32],
+    fragment_length_hist: Option<&[u32]>,
+    options: QuantOptions,
+) -> Result<(Vec<f64>, Vec<f64>)> {
+    let means = if let Some(histogram) = fragment_length_hist {
+        empirical_frag_lens_by_transcript(transcript_lengths, histogram)?
+    } else {
+        mean_frag_lens_by_transcript(
+            transcript_lengths,
+            options.mean_fragment_length,
+            options.fragment_length_sd,
+        )
+    };
+    let eff_lens = calc_eff_lens(transcript_lengths, &means);
+    Ok((means, eff_lens))
+}
+
+/// Effective lengths without bias correction. They do not depend on the counts.
+pub fn effective_lengths(
+    transcript_lengths: &[u32],
+    fragment_length_hist: Option<&[u32]>,
+    options: QuantOptions,
+) -> Result<Vec<f64>> {
+    fragment_model(transcript_lengths, fragment_length_hist, options).map(|(_, lengths)| lengths)
+}
+
 fn em_quantify_input_threaded(
     input: QuantInput<'_>,
     transcript_lengths: &[u32],
@@ -190,25 +231,8 @@ fn em_quantify_input_threaded(
     threads: usize,
 ) -> Result<QuantResult> {
     let num_trans = transcript_lengths.len();
-    if num_trans == 0 {
-        return Err(Error::InvalidFormat("no transcripts provided".into()));
-    }
-    if input.ec_list.classes.len() != input.counts.len() {
-        return Err(Error::InvalidFormat(
-            "EC list and counts length mismatch".into(),
-        ));
-    }
-
-    let means = if let Some(histogram) = fragment_length_hist {
-        empirical_frag_lens_by_transcript(transcript_lengths, histogram)?
-    } else {
-        mean_frag_lens_by_transcript(
-            transcript_lengths,
-            options.mean_fragment_length,
-            options.fragment_length_sd,
-        )
-    };
-    let mut eff_lens = calc_eff_lens(transcript_lengths, &means);
+    check_input(&input, num_trans)?;
+    let (means, mut eff_lens) = fragment_model(transcript_lengths, fragment_length_hist, options)?;
     let mut post_bias = None;
 
     let mut alpha = vec![1.0 / num_trans as f64; num_trans];

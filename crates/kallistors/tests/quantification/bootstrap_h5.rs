@@ -238,19 +238,19 @@ fn parallel_bootstraps_preserve_original_serial_seed_order_and_bits() {
 
 #[test]
 fn hdf5_file_prepared_before_the_results_holds_the_same_datasets() {
-    use kallistors::quant::{H5QuantOutput, H5Template, QuantResult, write_abundance_h5};
+    use kallistors::quant::{H5QuantOutput, PreparedH5, QuantResult, write_abundance_h5};
     let dir = TempDir::new().unwrap();
-    for targets in [0usize, 1, 40_000] {
+    for targets in [0usize, 1, 16_384, 32_768, 40_000] {
         let names: Vec<_> = (0..targets).map(|i| format!("transcript{i}")).collect();
         let names: Vec<_> = names.iter().map(String::as_str).collect();
         let lengths: Vec<_> = (0..targets as u32).map(|i| 200 + i % 977).collect();
         let result = |scale: f64| QuantResult {
             est_counts: (0..targets).map(|i| i as f64 * scale).collect(),
             tpm: Vec::new(),
-            eff_lengths: (0..targets).map(|i| 1.0 + i as f64 * scale).collect(),
+            eff_lengths: (0..targets).map(|i| 1.0 + i as f64 / 7.0).collect(),
             post_bias: None,
         };
-        let (wrong, right) = (result(0.0), result(1.0 / 3.0));
+        let (pending, right) = (result(0.0), result(1.0 / 3.0));
         let output = |result| H5QuantOutput {
             target_names: &names,
             target_lengths: &lengths,
@@ -266,11 +266,13 @@ fn hdf5_file_prepared_before_the_results_holds_the_same_datasets() {
         };
         let (plain, prepared) = (dir.path().join("plain.h5"), dir.path().join("prepared.h5"));
         write_abundance_h5(&plain, output(&right)).unwrap();
-        let Some(template) = H5Template::new(output(&wrong)).unwrap() else {
-            assert_eq!(targets, 0);
+        let Some(file) = PreparedH5::new(output(&pending)).unwrap() else {
+            assert!(targets <= 16_384);
             continue;
         };
-        template.write(&prepared, &right).unwrap();
+        file.write(&prepared, &right.est_counts).unwrap();
+        let size = |path| fs::metadata(path).unwrap().len();
+        assert!(size(&prepared) < size(&plain) + 4_000);
         let files = [&plain, &prepared].map(|path| hdf5_pure::File::open(path).unwrap());
         let [plain, prepared] = &files;
         for name in ["est_counts", "aux/eff_lengths", "aux/bias_normalized"] {

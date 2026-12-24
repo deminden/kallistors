@@ -19,7 +19,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-const MAGIC: u64 = u64::from_le_bytes(*b"klstab06");
+const MAGIC: u64 = u64::from_le_bytes(*b"klstab07");
 /// Ordinary nodes decoded per task when positions are needed.
 const TASK: usize = 1 << 12;
 const PIECE: usize = 4 << 20;
@@ -63,13 +63,13 @@ const ARRAYS: usize = 13;
 const HEADER: usize = 1 + LAYOUT_WORDS + ARRAYS;
 
 fn invalid(what: &str) -> Error {
-    Error::InvalidFormat(format!("fast tables: {what}"))
+    Error::InvalidFormat(format!("index tables: {what}"))
 }
 
-/// The tables' file for an index: its name with `.fast` added.
-pub fn fast_tables_path(index: &Path) -> PathBuf {
+/// The tables' file for an index: its name with `.tables` added.
+pub fn index_tables_path(index: &Path) -> PathBuf {
     let mut name = index.as_os_str().to_owned();
-    name.push(".fast");
+    name.push(".tables");
     PathBuf::from(name)
 }
 
@@ -181,10 +181,10 @@ fn pack_lists(blocks: &FlatEcBlocks, values: &[u32]) -> (FlatEcBlocks, Vec<u32>)
     (packed_blocks, out)
 }
 
-/// Write the tables of an index to `fast_tables_path(index)`; returns the
+/// Write the tables of an index to `index_tables_path(index)`; returns the
 /// size of the file.
-pub fn write_fast_tables(path: &Path, threads: usize) -> Result<u64> {
-    let unsupported = || Error::UnsupportedFeature("fast tables for this index".into());
+pub fn write_index_tables(path: &Path, threads: usize) -> Result<u64> {
+    let unsupported = || Error::UnsupportedFeature("tables for this index".into());
     if cfg!(target_endian = "big") {
         return Err(unsupported());
     }
@@ -271,8 +271,8 @@ pub fn write_fast_tables(path: &Path, threads: usize) -> Result<u64> {
         bytes_of(&rooms.blocks),
         bytes_of(&rooms.values),
     ];
-    let target = fast_tables_path(path);
-    let partial = target.with_extension("fast.partial");
+    let target = index_tables_path(path);
+    let partial = target.with_extension("tables.partial");
     let mut out = std::io::BufWriter::with_capacity(1 << 20, File::create(&partial)?);
     out.write_all(&MAGIC.to_le_bytes())?;
     out.write_all(bytes_of(&[layout]))?;
@@ -444,13 +444,13 @@ fn read_rooms(
 /// for this version of the index. `fragment_length` is that of a filter for
 /// single reads. Unless other `options` need more, the index only serves the
 /// batched counting functions with these options and others panic.
-pub fn load_with_fast_tables(
+pub fn load_with_tables(
     path: &Path,
     fragment_length: Option<u32>,
     options: PseudoalignOptions,
     threads: usize,
 ) -> Result<Option<BifrostIndex>> {
-    let tables_path = fast_tables_path(path);
+    let tables_path = index_tables_path(path);
     let Ok(mut tables) = File::open(&tables_path) else {
         return Ok(None);
     };
@@ -788,9 +788,9 @@ mod tests {
         let (fasta, path) = (dir.path().join("t.fa"), dir.path().join("t.idx"));
         std::fs::write(&fasta, reference()).unwrap();
         crate::index::build_index(&path, &[fasta], Default::default()).unwrap();
-        write_fast_tables(&path, 2).unwrap();
+        write_index_tables(&path, 2).unwrap();
         let load = |length: i64| {
-            load_with_fast_tables(&path, Some(length as u32), Default::default(), 2)
+            load_with_tables(&path, Some(length as u32), Default::default(), 2)
                 .unwrap()
                 .unwrap()
         };

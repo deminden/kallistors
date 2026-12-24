@@ -206,12 +206,12 @@ fn build_quant_index(
     load_positional_info: bool,
     threads: usize,
     options: kallistors::pseudoalign::PseudoalignOptions,
-    fast: bool,
+    use_tables: bool,
     fragment_length: Option<u32>,
 ) -> kallistors::Result<kallistors::pseudoalign::BifrostIndex> {
-    if fast
+    if use_tables
         && use_packed_positions(true, options, false)
-        && let Some(index) = kallistors::pseudoalign::load_with_fast_tables(
+        && let Some(index) = kallistors::pseudoalign::load_with_tables(
             path,
             fragment_length.filter(|_| load_positional_info),
             options,

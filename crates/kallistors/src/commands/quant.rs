@@ -21,10 +21,10 @@ pub struct QuantArgs {
     /// Aggregate match-cache budget across workers; auto scales with threads.
     #[arg(long, default_value = "auto", value_name = "SIZE")]
     pub(crate) match_cache_size: kallistors::pseudoalign::MatchCacheSize,
-    /// Faster EM arithmetic. Runs the same rounds, but estimated counts can
-    /// differ from the default engine in the last digits.
-    #[arg(long, conflicts_with_all = ["bias", "bootstrap_samples"])]
-    fast: bool,
+    /// Map and quantify exactly as versions before 0.8. The default engine is
+    /// faster; its estimated counts can differ in the last digits.
+    #[arg(long)]
+    classic: bool,
     #[arg(long)]
     timings: bool,
     #[arg(long)]
@@ -80,6 +80,8 @@ enum Inputs<'a> {
 
 struct QuantRun<'a> {
     args: &'a QuantArgs,
+    /// Whether the classic engine runs.
+    classic: bool,
     options: PseudoalignOptions,
     filter: Option<FragmentFilter>,
     fragment_length: f64,
@@ -159,18 +161,23 @@ pub fn run(args: QuantArgs) -> Result<()> {
     let load_positional_info = filter
         .map(|v| !v.single_overhang && v.fragment_length > 0)
         .unwrap_or(false);
-    let match_cache_size = if args.fast {
+    let needs_classic = args.bias || args.bootstrap_samples > 0;
+    if needs_classic && !args.classic {
+        eprintln!("[quant] --bias and --bootstrap-samples use the classic engine");
+    }
+    let classic = args.classic || needs_classic;
+    let match_cache_size = if classic {
         args.match_cache_size
-            .with_repeated_reads_reused(args.threads)
     } else {
         args.match_cache_size
+            .with_repeated_reads_reused(args.threads)
     };
     let options = PseudoalignOptions {
         strand_specific,
         bias: args.bias,
         fragment_length_samples: args.fragment_length_samples,
         match_cache_size,
-        reuse_repeated_reads: args.fast,
+        reuse_repeated_reads: !classic,
         investigation: super::investigation_options_from_env(),
         ..args.mapping.options()
     };
@@ -186,6 +193,7 @@ pub fn run(args: QuantArgs) -> Result<()> {
 
     let run = QuantRun {
         args: &args,
+        classic,
         options,
         filter,
         fragment_length,
@@ -200,10 +208,17 @@ pub fn run(args: QuantArgs) -> Result<()> {
         load_positional_info,
         args.threads,
         options,
-        args.fast,
+        !classic,
         filter.map(|filter| filter.fragment_length),
     )
     .map_err(|err| anyhow!("pseudoalign failed: {err}"))?;
+    let tables = kallistors::pseudoalign::index_tables_path(&args.index);
+    if !classic && index.k == 31 && !index.use_shade && !tables.exists() {
+        eprintln!(
+            "[quant] this index loads faster after: kallistors index-tables -i {}",
+            args.index.display()
+        );
+    }
     index.prepare_read_mapping(options, args.threads.max(1));
     run.mark_phase("index_end");
 
@@ -318,10 +333,10 @@ impl QuantRun<'_> {
         start_time: String,
     ) -> Result<MappedSample> {
         let threads = self.args.threads.max(1);
-        // The mapping threads of the fast mode need about half as many threads
-        // that decode their reads, over all files.
+        // The mapping threads need about half as many threads that decode their
+        // reads, over all files. The classic engine has its own rule.
         let files = 1 + usize::from(reads2.is_some());
-        let decoders = (self.args.fast && threads > 1).then_some((threads / 2 / files).max(2));
+        let decoders = (!self.classic && threads > 1).then_some((threads / 2 / files).max(2));
         let open = |path: &Path| kallistors::io::open_fastq_reader_with(path, decoders);
         let mut reader1 = open(reads1)?;
         let mut reader2 = reads2.map(open).transpose()?;
@@ -434,21 +449,27 @@ impl QuantRun<'_> {
             strand_specific: self.options.strand_specific,
             ..kallistors::quant::QuantOptions::default()
         };
+        // Single reads have no observed fragments and follow the given lengths.
+        let observed_lengths = fragment_length_hist.as_deref().filter(|_| !single);
         let mut ec_input = Some(ec_input);
         self.mark_phase("em_begin");
-        // Only the output needs the names, and most of the HDF5 file does not
-        // depend on the EM: a spare thread prepares both meanwhile.
+        // Only the output needs the names, and all of the HDF5 file but the
+        // counts is known: a spare thread prepares both meanwhile.
         let prepare = || -> kallistors::Result<_> {
             let names = load_names()?;
-            let template = if args.fast && args.threads > 1 && !args.plaintext {
+            let file = if !self.classic && args.threads > 1 && !args.plaintext {
                 let targets = names.iter().map(String::as_str).collect::<Vec<_>>();
                 let pending = kallistors::quant::QuantResult {
-                    est_counts: Vec::new(),
+                    est_counts: vec![0.0; targets.len()],
                     tpm: Vec::new(),
-                    eff_lengths: Vec::new(),
+                    eff_lengths: kallistors::quant::effective_lengths(
+                        reference.lengths,
+                        observed_lengths,
+                        quant_options,
+                    )?,
                     post_bias: None,
                 };
-                kallistors::quant::H5Template::new(self.h5_output(
+                kallistors::quant::PreparedH5::new(self.h5_output(
                     &targets,
                     reference,
                     &pending,
@@ -461,67 +482,58 @@ impl QuantRun<'_> {
             } else {
                 None
             };
-            Ok((names, template))
+            Ok((names, file))
         };
         let mut quantify = || -> kallistors::Result<_> {
             let _em_timing = kallistors::timing::scoped(kallistors::timing::Stage::Em);
-            if args.fast {
-                kallistors::quant::em_quantify_fast(
-                    ec_input.take().expect("owned EC input available"),
-                    reference.lengths,
-                    if single {
-                        None
-                    } else {
-                        fragment_length_hist.as_deref()
-                    },
-                    quant_options,
-                    args.threads,
-                )
-            } else if args.bootstrap_samples == 0 {
-                kallistors::quant::em_quantify_owned_with_fragment_histogram_threaded(
-                    ec_input.take().expect("owned EC input available"),
-                    reference.lengths,
-                    reference.sequences,
-                    bias.as_ref(),
-                    if single {
-                        None
-                    } else {
-                        fragment_length_hist.as_deref()
-                    },
-                    quant_options,
-                    args.threads,
-                )
-            } else {
-                kallistors::quant::em_quantify_with_fragment_histogram_threaded(
+            // Bootstraps need the classes again.
+            if args.bootstrap_samples > 0 {
+                return kallistors::quant::em_quantify_with_fragment_histogram_threaded(
                     ec_input.as_ref().expect("bootstrap EC input retained"),
                     reference.lengths,
                     reference.sequences,
                     bias.as_ref(),
-                    if single {
-                        None
-                    } else {
-                        fragment_length_hist.as_deref()
-                    },
+                    observed_lengths,
+                    quant_options,
+                    args.threads,
+                );
+            }
+            let ec_input = ec_input.take().expect("owned EC input available");
+            if self.classic {
+                kallistors::quant::em_quantify_owned_with_fragment_histogram_threaded(
+                    ec_input,
+                    reference.lengths,
+                    reference.sequences,
+                    bias.as_ref(),
+                    observed_lengths,
+                    quant_options,
+                    args.threads,
+                )
+            } else {
+                kallistors::quant::em_quantify_grouped(
+                    ec_input,
+                    reference.lengths,
+                    observed_lengths,
                     quant_options,
                     args.threads,
                 )
             }
         };
-        let (transcript_names, template, result) = if args.threads > 1 {
+        let (transcript_names, prepared_h5, result) = if args.threads > 1 {
             std::thread::scope(|scope| -> Result<_> {
                 let prepared = scope.spawn(prepare);
                 let result = quantify()?;
                 self.mark_phase("em_end");
-                let (names, template) = prepared
+                let (names, prepared_h5) = prepared
                     .join()
                     .map_err(|_| anyhow!("name reader panicked"))??;
-                Ok((names, template, result))
+                Ok((names, prepared_h5, result))
             })?
         } else {
             let result = quantify()?;
             self.mark_phase("em_end");
-            let (names, template) = prepare()?;
-            (names, template, result)
+            let (names, prepared_h5) = prepare()?;
+            (names, prepared_h5, result)
         };
         let output_timing = kallistors::timing::scoped(kallistors::timing::Stage::QuantOutput);
         fs::create_dir_all(out_dir)?;
@@ -572,8 +584,8 @@ impl QuantRun<'_> {
                 }
             }
 
-            if let Some(template) = template {
-                template.write(&out_dir.join("abundance.h5"), &result)?;
+            if let Some(file) = prepared_h5 {
+                file.write(&out_dir.join("abundance.h5"), &result.est_counts)?;
             } else if !args.plaintext {
                 let h5_path = out_dir.join("abundance.h5");
                 let bootstrap_counts = bootstrap_results

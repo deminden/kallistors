@@ -24,7 +24,7 @@ mod large_one_pass;
 mod loader;
 mod loader_probe;
 mod tables;
-pub use tables::{fast_tables_path, load_with_fast_tables, write_fast_tables};
+pub use tables::{index_tables_path, load_with_tables, write_index_tables};
 
 use block_annotations::BlockStrands;
 use buckets::{

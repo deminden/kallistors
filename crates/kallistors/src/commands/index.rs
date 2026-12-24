@@ -1,6 +1,8 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use anyhow::{Context, Result};
+use kallistors::Error;
 
 #[derive(Debug, clap::Args)]
 #[group(skip)]
@@ -21,6 +23,9 @@ pub struct Args {
     aa: bool,
     #[arg(short = 'e', long = "ec-max-size", default_value_t = -1)]
     ec_max_size: i32,
+    /// Do not write the lookup tables that quant loads instead of building them.
+    #[arg(long)]
+    no_tables: bool,
     #[arg(required = true)]
     fasta: Vec<PathBuf>,
 }
@@ -40,6 +45,27 @@ pub fn run(args: Args) -> Result<()> {
     if timings_enabled {
         print_timings(&report);
     }
+    if args.no_tables {
+        return Ok(());
+    }
+    match write_tables(&args.output, args.threads) {
+        Err(Error::UnsupportedFeature(_)) => {
+            eprintln!("[index] quant builds its lookup tables for this kind of index");
+            Ok(())
+        }
+        written => written.context("failed to write the lookup tables"),
+    }
+}
+
+/// Write the lookup tables beside an index.
+pub fn write_tables(index: &Path, threads: usize) -> kallistors::Result<()> {
+    let start = Instant::now();
+    let size = kallistors::pseudoalign::write_index_tables(index, threads)?;
+    eprintln!(
+        "[index] lookup tables: {} ({size} bytes, {:.1?})",
+        kallistors::pseudoalign::index_tables_path(index).display(),
+        start.elapsed()
+    );
     Ok(())
 }
 

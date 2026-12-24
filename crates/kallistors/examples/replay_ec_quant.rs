@@ -40,10 +40,10 @@ fn main() -> anyhow::Result<()> {
     if args.len() == 8 {
         options.min_rounds = args[7].parse()?;
     }
-    // FAST_EM=1 selects the fast engine.
+    // GROUPED_EM=1 selects the default engine of `quant`, otherwise the classic one runs.
     let started = std::time::Instant::now();
-    let result = if env::var_os("FAST_EM").is_some() {
-        kallistors::quant::em_quantify_fast(
+    let result = if env::var_os("GROUPED_EM").is_some() {
+        kallistors::quant::em_quantify_grouped(
             input,
             &lengths,
             histogram.as_deref(),

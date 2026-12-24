@@ -45,8 +45,8 @@ pub use bifrost::{
     build_bifrost_index_quant_packed_threaded, build_bifrost_index_quant_threaded,
     build_bifrost_index_threaded, build_bifrost_index_with_kmer_pos,
     build_bifrost_index_with_kmer_pos_threaded, build_bifrost_index_with_positions,
-    build_bifrost_index_with_positions_threaded, fast_tables_path, load_with_fast_tables,
-    write_fast_tables,
+    build_bifrost_index_with_positions_threaded, index_tables_path, load_with_tables,
+    write_index_tables,
 };
 pub use core::local_kmer_hits;
 use core::{

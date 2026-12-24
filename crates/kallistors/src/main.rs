@@ -24,7 +24,9 @@ enum Commands {
     Version,
     #[command(about = "Build a kallisto-compatible transcriptome index")]
     Index(commands::index::Args),
-    #[command(about = "Write lookup tables beside an index, for quicker loading by quant --fast")]
+    #[command(
+        about = "Write lookup tables beside an index that has none, for quicker loading by quant"
+    )]
     IndexTables {
         #[arg(short = 'i', long)]
         index: std::path::PathBuf,
@@ -156,9 +158,7 @@ fn main() -> Result<()> {
         Commands::Version => commands::version::run(),
         Commands::Index(args) => commands::index::run(args),
         Commands::IndexTables { index, threads } => {
-            let size = kallistors::pseudoalign::write_fast_tables(&index, threads)?;
-            let path = kallistors::pseudoalign::fast_tables_path(&index);
-            eprintln!("[index-tables] {} ({size} bytes)", path.display());
+            commands::index::write_tables(&index, threads)?;
             Ok(())
         }
         Commands::IndexInfo { index } => commands::index_info::run(&index),
