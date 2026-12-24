@@ -76,7 +76,7 @@ impl Readers {
             if !threaded {
                 result
                     .sources
-                    .push(Source::Inline(kallistors::io::open_fastq_reader(path)?));
+                    .push(Source::Inline(crate::commands::open_reads(path, 1)?));
                 continue;
             }
             let (sender, receiver) = bounded(1);

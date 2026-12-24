@@ -378,7 +378,7 @@ pub fn run(args: BusArgs) -> Result<()> {
             let mut readers = group
                 .files
                 .iter()
-                .map(|path| kallistors::io::open_fastq_reader(path))
+                .map(|path| super::open_reads(path, args.threads))
                 .collect::<kallistors::Result<Vec<_>>>()
                 .map_err(|err| anyhow!("failed to open FASTQ: {err}"))?;
 

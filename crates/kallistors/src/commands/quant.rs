@@ -334,9 +334,14 @@ impl QuantRun<'_> {
     ) -> Result<MappedSample> {
         let threads = self.args.threads.max(1);
         // The mapping threads need about half as many threads that decode their
-        // reads, over all files. The classic engine has its own rule.
+        // reads, over all files. The classic engine has its own rule. A single
+        // thread does everything itself.
         let files = 1 + usize::from(reads2.is_some());
-        let decoders = (!self.classic && threads > 1).then_some((threads / 2 / files).max(2));
+        let decoders = match threads {
+            1 => Some(0),
+            _ if self.classic => None,
+            _ => Some((threads / 2 / files).max(2)),
+        };
         let open = |path: &Path| kallistors::io::open_fastq_reader_with(path, decoders);
         let mut reader1 = open(reads1)?;
         let mut reader2 = reads2.map(open).transpose()?;

@@ -81,12 +81,9 @@ pub fn run(args: Args) -> Result<()> {
         cache_allocation.total_bytes(),
         cache_allocation.workers()
     );
-    let mut reader = kallistors::io::open_fastq_reader(&reads)?;
-    let mut reader2 = if let Some(path) = reads2 {
-        Some(kallistors::io::open_fastq_reader(&path)?)
-    } else {
-        None
-    };
+    let open = |path: &Path| super::open_reads(path, threads);
+    let mut reader = open(&reads)?;
+    let mut reader2 = reads2.as_deref().map(open).transpose()?;
     let options = kallistors::pseudoalign::PseudoalignOptions {
         bias,
         fragment_length_samples,

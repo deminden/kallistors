@@ -238,7 +238,8 @@ pub fn open_fastq_reader(path: &Path) -> Result<FastqReader<FastqInput>> {
 }
 
 /// `open_fastq_reader` with this number of threads for a gzip file of many small
-/// members, and with a thread of its own for one that is decoded in order.
+/// members, and with a thread of its own for one that is decoded in order. With 0
+/// the thread that reads also decodes.
 pub fn open_fastq_reader_with(
     path: &Path,
     decoders: Option<usize>,
@@ -251,8 +252,8 @@ pub fn open_fastq_reader_with(
     let file = File::open(path).map_err(|_| Error::MissingFile(path.to_path_buf()))?;
     let reader = if path.extension().and_then(|s| s.to_str()) == Some("gz") {
         let mut file = BufReader::with_capacity(FASTQ_IO_BUFFER_BYTES, file);
-        if std::env::var_os("KALLISTORS_SEQUENTIAL_GZIP").is_none() {
-            let workers = decoders.unwrap_or(parallel_gz::WORKERS).max(1);
+        if decoders != Some(0) && std::env::var_os("KALLISTORS_SEQUENTIAL_GZIP").is_none() {
+            let workers = decoders.unwrap_or(parallel_gz::WORKERS);
             let parallel =
                 |reader| Ok(FastqReader::new(FastqInput::ParallelGzip(Box::new(reader))));
             if parallel_gz::has_sized_members(&mut file)? {
@@ -579,6 +580,10 @@ mod tests {
         assert_eq!(record.header, b"@r1");
         assert_eq!(record.seq, b"ACGT");
         assert!(reader.next_record().is_none());
+        for (decoders, threaded) in [(Some(0), false), (Some(2), true)] {
+            let reader = open_fastq_reader_with(&path, decoders).unwrap().reader;
+            assert_eq!(matches!(reader, FastqInput::ParallelGzip(_)), threaded);
+        }
     }
 
     #[test]

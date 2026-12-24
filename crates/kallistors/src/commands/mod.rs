@@ -128,6 +128,14 @@ fn strand_specific(fr: bool, rf: bool) -> anyhow::Result<Option<StrandSpecific>>
     }
 }
 
+/// Open reads for a run with this many threads. A single one also decodes them.
+fn open_reads(
+    path: &std::path::Path,
+    threads: usize,
+) -> kallistors::Result<kallistors::io::FastqReader<kallistors::io::FastqInput>> {
+    kallistors::io::open_fastq_reader_with(path, (threads <= 1).then_some(0))
+}
+
 fn or_dash(value: Option<impl ToString>) -> String {
     value.map_or_else(|| "-".into(), |value| value.to_string())
 }
