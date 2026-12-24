@@ -531,6 +531,28 @@ struct ReadEc {
     hard_reject_pair: bool,
 }
 
+impl ReadEc {
+    /// Where a read was placed, without its class.
+    fn placed(best_match: Option<MatchInfo>, first_hit: Option<Hit>, hits: Vec<Hit>) -> Self {
+        Self {
+            ec: Vec::new(),
+            best_match,
+            first_hit,
+            hits,
+            had_offlist: false,
+            shade_union: Vec::new(),
+            hard_reject_pair: false,
+        }
+    }
+    /// The class of a read whose placement is not known.
+    fn unplaced(ec: Vec<u32>) -> Self {
+        Self {
+            ec,
+            ..Self::placed(None, None, Vec::new())
+        }
+    }
+}
+
 // A completed count-only scan can keep an unchanged immutable graph EC.
 // Full/diagnostic callers retain the existing owned ReadEc interface.
 #[derive(Debug)]

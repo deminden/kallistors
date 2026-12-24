@@ -70,15 +70,7 @@ pub(super) fn finish_read(
                     state.saw_valid_kmer = true;
                     state.saw_ec = true;
                 }
-                return Some(ReadEc {
-                    ec,
-                    best_match: None,
-                    first_hit: None,
-                    hits: Vec::new(),
-                    had_offlist: false,
-                    shade_union: Vec::new(),
-                    hard_reject_pair: false,
-                });
+                return Some(ReadEc::unplaced(ec));
             }
         }
         if options.kallisto_fallback
@@ -89,15 +81,7 @@ pub(super) fn finish_read(
                 state.saw_valid_kmer = true;
                 state.saw_ec = true;
             }
-            return Some(ReadEc {
-                ec,
-                best_match: None,
-                first_hit: None,
-                hits: Vec::new(),
-                had_offlist: false,
-                shade_union: Vec::new(),
-                hard_reject_pair: false,
-            });
+            return Some(ReadEc::unplaced(ec));
         }
         return None;
     }
@@ -192,13 +176,9 @@ pub(super) fn finish_read(
                     state.intersection_empty = true;
                 }
                 return Some(ReadEc {
-                    ec: Vec::new(),
-                    best_match,
-                    first_hit,
-                    hits,
                     had_offlist: current_offlist,
-                    shade_union: Vec::new(),
                     hard_reject_pair: true,
+                    ..ReadEc::placed(best_match, first_hit, hits)
                 });
             }
             last_unitig = Some(hit.unitig_id);
@@ -227,13 +207,9 @@ pub(super) fn finish_read(
                     state.intersection_empty = true;
                 }
                 return Some(ReadEc {
-                    ec: Vec::new(),
-                    best_match,
-                    first_hit,
-                    hits,
                     had_offlist: current_offlist,
-                    shade_union: Vec::new(),
                     hard_reject_pair: true,
+                    ..ReadEc::placed(best_match, first_hit, hits)
                 });
             }
             current_offlist = true;

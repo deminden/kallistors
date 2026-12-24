@@ -371,7 +371,7 @@ impl MphfLookupCache {
     #[inline]
     pub(crate) fn prefetch_streak_key(&self, forward: u64, canonical: u64) {
         if let Some(filter) = &self.kmer_filter {
-            prefetch_match_cache_line(filter.block_pointer(canonical));
+            crate::util::prefetch_at(filter.block_pointer(canonical));
         } else {
             self.prefetch_match_key(forward, canonical);
         }
@@ -409,7 +409,7 @@ impl MphfLookupCache {
     #[inline]
     pub(crate) fn prefetch_match_key(&self, forward: u64, canonical: u64) {
         if let Some(filter) = &self.kmer_filter {
-            prefetch_match_cache_line(filter.block_pointer(canonical));
+            crate::util::prefetch_at(filter.block_pointer(canonical));
         }
         let pointer = if let Some(shared) = &self.matches.shared {
             shared.slot_pointer(forward)
@@ -418,23 +418,6 @@ impl MphfLookupCache {
             // SAFETY: slot masks into the live power-of-two table.
             unsafe { self.matches.entries.as_ptr().add(slot) }.cast::<u8>()
         };
-        prefetch_match_cache_line(pointer);
+        crate::util::prefetch_at(pointer);
     }
-}
-
-#[inline]
-fn prefetch_match_cache_line(pointer: *const u8) {
-    #[cfg(target_arch = "aarch64")]
-    // SAFETY: the caller supplies a pointer into a live immutable table. PRFM
-    // is a hardware read hint; it does not store data or retain the pointer.
-    unsafe {
-        std::arch::asm!("prfm pldl1keep, [{pointer}]",pointer=in(reg)pointer,options(readonly,nostack,preserves_flags));
-    }
-    #[cfg(target_arch = "x86_64")]
-    // SAFETY: SSE is part of the x86-64 baseline and the address is valid.
-    unsafe {
-        std::arch::x86_64::_mm_prefetch(pointer.cast::<i8>(), std::arch::x86_64::_MM_HINT_T0);
-    }
-    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
-    let _ = pointer;
 }

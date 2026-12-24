@@ -63,6 +63,18 @@ impl AheadCursor {
     }
 }
 
+/// No transcript agrees with all hits of the read.
+fn rejected<'index>(
+    best_match: Option<MatchInfo>,
+    first_hit: Option<Hit>,
+    hits: Vec<Hit>,
+) -> Option<BorrowedReadEc<'index>> {
+    Some(BorrowedReadEc::owned(ReadEc {
+        hard_reject_pair: true,
+        ..ReadEc::placed(best_match, first_hit, hits)
+    }))
+}
+
 // COUNT_ONLY can omit the hit vector while PLACEMENT still retains the first
 // orientation hit and best match for strand/fragment filters. TRACE records
 // decisions separately, so enabling diagnostics does not require another mapper.
@@ -379,15 +391,7 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
                     online_intersection.intersect(ec);
                 }
                 if online_intersection.is_empty() {
-                    return Some(BorrowedReadEc::owned(ReadEc {
-                        ec: Vec::new(),
-                        best_match,
-                        first_hit,
-                        hits,
-                        had_offlist: false,
-                        shade_union: Vec::new(),
-                        hard_reject_pair: true,
-                    }));
+                    return rejected(best_match, first_hit, hits);
                 }
             } else {
                 online_intersection.initialize(ec);
@@ -418,15 +422,7 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
             {
                 online_intersection.settle();
                 if online_intersection.is_empty() {
-                    return Some(BorrowedReadEc::owned(ReadEc {
-                        ec: Vec::new(),
-                        best_match,
-                        first_hit,
-                        hits,
-                        had_offlist: false,
-                        shade_union: Vec::new(),
-                        hard_reject_pair: true,
-                    }));
+                    return rejected(best_match, first_hit, hits);
                 }
                 counted = super::super::count::FinalHitFold::from_online(
                     online_intersection.initial,
@@ -437,15 +433,7 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
                 counted_diverged = true;
             }
             if counted.rejected {
-                return Some(BorrowedReadEc::owned(ReadEc {
-                    ec: Vec::new(),
-                    best_match,
-                    first_hit,
-                    hits,
-                    had_offlist: false,
-                    shade_union: Vec::new(),
-                    hard_reject_pair: true,
-                }));
+                return rejected(best_match, first_hit, hits);
             }
         } else {
             hits.push(hit);
@@ -665,15 +653,7 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
                                                 online_intersection.intersect(mid_ec);
                                             }
                                             if online_intersection.is_empty() {
-                                                return Some(BorrowedReadEc::owned(ReadEc {
-                                                    ec: Vec::new(),
-                                                    best_match,
-                                                    first_hit,
-                                                    hits,
-                                                    had_offlist: false,
-                                                    shade_union: Vec::new(),
-                                                    hard_reject_pair: true,
-                                                }));
+                                                return rejected(best_match, first_hit, hits);
                                             }
                                         } else {
                                             online_intersection.initialize(mid_ec);
@@ -831,15 +811,7 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
                         {
                             online_intersection.settle();
                             if online_intersection.is_empty() {
-                                return Some(BorrowedReadEc::owned(ReadEc {
-                                    ec: Vec::new(),
-                                    best_match,
-                                    first_hit,
-                                    hits,
-                                    had_offlist: false,
-                                    shade_union: Vec::new(),
-                                    hard_reject_pair: true,
-                                }));
+                                return rejected(best_match, first_hit, hits);
                             }
                             counted = super::super::count::FinalHitFold::from_online(
                                 online_intersection.initial,
@@ -850,15 +822,7 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
                             counted_diverged = true;
                         }
                         if counted.rejected {
-                            return Some(BorrowedReadEc::owned(ReadEc {
-                                ec: Vec::new(),
-                                best_match,
-                                first_hit,
-                                hits,
-                                had_offlist: false,
-                                shade_union: Vec::new(),
-                                hard_reject_pair: true,
-                            }));
+                            return rejected(best_match, first_hit, hits);
                         }
                     } else {
                         hits.push(hit);
@@ -894,15 +858,7 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
     if COUNT_ONLY {
         online_intersection.settle();
         if counted.rejected || (has_online_intersection && online_intersection.is_empty()) {
-            return Some(BorrowedReadEc::owned(ReadEc {
-                ec: Vec::new(),
-                best_match,
-                first_hit,
-                hits,
-                had_offlist: false,
-                shade_union: Vec::new(),
-                hard_reject_pair: true,
-            }));
+            return rejected(best_match, first_hit, hits);
         }
         if !counted_diverged
             && !append_dummy_hit
@@ -915,15 +871,7 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
             // also proves that final on-list filtering would leave the EC intact.
             return Some(BorrowedReadEc {
                 borrowed: Some(ec),
-                read: ReadEc {
-                    ec: Vec::new(),
-                    best_match,
-                    first_hit,
-                    hits,
-                    had_offlist: false,
-                    shade_union: Vec::new(),
-                    hard_reject_pair: false,
-                },
+                read: ReadEc::placed(best_match, first_hit, hits),
             });
         }
         if counted_diverged {
@@ -934,15 +882,7 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
             {
                 return Some(BorrowedReadEc {
                     borrowed: Some(ec),
-                    read: ReadEc {
-                        ec: Vec::new(),
-                        best_match,
-                        first_hit,
-                        hits,
-                        had_offlist: false,
-                        shade_union: Vec::new(),
-                        hard_reject_pair: false,
-                    },
+                    read: ReadEc::placed(best_match, first_hit, hits),
                 });
             }
             current = counted.list.map_or(counted.owned, <[u32]>::to_vec);
@@ -977,15 +917,7 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
             }
             intersect_sorted_in_place(&mut current, ec);
             if current.is_empty() {
-                return Some(BorrowedReadEc::owned(ReadEc {
-                    ec: Vec::new(),
-                    best_match,
-                    first_hit,
-                    hits,
-                    had_offlist: false,
-                    shade_union: Vec::new(),
-                    hard_reject_pair: true,
-                }));
+                return rejected(best_match, first_hit, hits);
             }
             last_unitig = Some(hit.unitig_id);
             last_block_idx = Some(hit.block_idx);
@@ -1001,13 +933,9 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
             intersect_sorted_in_place(&mut current, &ec);
             if current.is_empty() {
                 return Some(BorrowedReadEc::owned(ReadEc {
-                    ec: Vec::new(),
-                    best_match,
-                    first_hit,
-                    hits,
                     had_offlist: true,
-                    shade_union: Vec::new(),
                     hard_reject_pair: true,
+                    ..ReadEc::placed(best_match, first_hit, hits)
                 }));
             }
         }
@@ -1034,11 +962,6 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
     }
     Some(BorrowedReadEc::owned(ReadEc {
         ec: current,
-        best_match,
-        first_hit,
-        hits,
-        had_offlist: false,
-        shade_union: Vec::new(),
-        hard_reject_pair: false,
+        ..ReadEc::placed(best_match, first_hit, hits)
     }))
 }

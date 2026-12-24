@@ -100,7 +100,12 @@ fn nucleotide_comma_free_codon(codon: &[u8]) -> &'static [u8; 3] {
 /// Ask the processor to load a value that is needed soon.
 #[inline(always)]
 pub(crate) fn prefetch<T>(value: &T) {
-    let pointer = std::ptr::from_ref(value).cast::<u8>();
+    prefetch_at(value);
+}
+
+/// `prefetch` by address, which need not be valid.
+#[inline(always)]
+pub(crate) fn prefetch_at<T>(pointer: *const T) {
     #[cfg(target_arch = "aarch64")]
     // SAFETY: PRFM is a hint. It neither writes nor retains the pointer.
     unsafe {
@@ -108,7 +113,7 @@ pub(crate) fn prefetch<T>(value: &T) {
             options(readonly, nostack, preserves_flags));
     }
     #[cfg(target_arch = "x86_64")]
-    // SAFETY: SSE is part of the x86-64 baseline and the address is valid.
+    // SAFETY: SSE is part of the x86-64 baseline, and hints never fault.
     unsafe {
         std::arch::x86_64::_mm_prefetch(pointer.cast::<i8>(), std::arch::x86_64::_MM_HINT_T0);
     }

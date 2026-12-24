@@ -254,13 +254,8 @@ pub(super) fn scan_read(
                         }
                     }
                     return Some(ReadEc {
-                        ec: Vec::new(),
-                        best_match,
-                        first_hit,
-                        hits,
-                        had_offlist: false,
-                        shade_union: Vec::new(),
                         hard_reject_pair: true,
+                        ..ReadEc::placed(best_match, first_hit, hits)
                     });
                 }
                 online_intersection = next;
@@ -452,13 +447,8 @@ pub(super) fn scan_read(
                                                     }
                                                 }
                                                 return Some(ReadEc {
-                                                    ec: Vec::new(),
-                                                    best_match,
-                                                    first_hit,
-                                                    hits,
-                                                    had_offlist: false,
-                                                    shade_union: Vec::new(),
                                                     hard_reject_pair: true,
+                                                    ..ReadEc::placed(best_match, first_hit, hits)
                                                 });
                                             }
                                             online_intersection = next;

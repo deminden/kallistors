@@ -198,13 +198,8 @@ impl SeenReads {
         }
         Some(Some(BorrowedReadEc {
             read: ReadEc {
-                ec: Vec::new(),
-                best_match: None,
-                first_hit: None,
-                hits: Vec::new(),
-                had_offlist: false,
-                shade_union: Vec::new(),
                 hard_reject_pair: answer == REJECTED,
+                ..ReadEc::unplaced(Vec::new())
             },
             borrowed: Some(Self::list(answer)),
         }))

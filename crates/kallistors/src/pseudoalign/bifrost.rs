@@ -325,12 +325,15 @@ pub fn build_bifrost_index(path: &Path) -> Result<BifrostIndex> {
     build_bifrost_index_with_positions_threaded(path, false, 1)
 }
 
-fn associate_abundant_node(
-    kmers: &mut [Vec<u8>],
+/// Give the abundant k-mer of a node its row in `map` and its slot among `slots`.
+/// `write` fills the slot from the k-mer's forward code.
+fn associate_abundant<T>(
+    slots: &mut [T],
     map: &mut HashMap<u64, usize, KmerHash>,
     base: usize,
     node_row: usize,
     node_kmer: &[u8],
+    write: impl FnOnce(&mut T, u64),
 ) -> Result<()> {
     let (forward, reverse) = encode_kmer_pair(node_kmer)
         .ok_or_else(|| Error::InvalidFormat("invalid abundant node k-mer".into()))?;
@@ -339,11 +342,23 @@ fn associate_abundant_node(
         .ok_or_else(|| Error::InvalidFormat("abundant node k-mer absent from graph".into()))?;
     let slot = node_row
         .checked_sub(base)
-        .and_then(|offset| kmers.get_mut(offset))
+        .and_then(|offset| slots.get_mut(offset))
         .ok_or_else(|| Error::InvalidFormat("abundant node out of range".into()))?;
-    slot.copy_from_slice(node_kmer);
+    write(slot, forward);
     *id = node_row;
     Ok(())
+}
+
+fn associate_abundant_node(
+    kmers: &mut [Vec<u8>],
+    map: &mut HashMap<u64, usize, KmerHash>,
+    base: usize,
+    node_row: usize,
+    node_kmer: &[u8],
+) -> Result<()> {
+    associate_abundant(kmers, map, base, node_row, node_kmer, |slot, _| {
+        slot.copy_from_slice(node_kmer);
+    })
 }
 
 fn associate_abundant_word(
@@ -353,20 +368,11 @@ fn associate_abundant_word(
     node_row: usize,
     node_kmer: &[u8],
 ) -> Result<()> {
-    let (forward, reverse) = encode_kmer_pair(node_kmer)
-        .ok_or_else(|| Error::InvalidFormat("invalid abundant node k-mer".into()))?;
-    let id = map
-        .get_mut(&forward.min(reverse))
-        .ok_or_else(|| Error::InvalidFormat("abundant node k-mer absent from graph".into()))?;
-    let slot = node_row
-        .checked_sub(base)
-        .and_then(|offset| words.get_mut(offset))
-        .ok_or_else(|| Error::InvalidFormat("abundant node out of range".into()))?;
-    *slot = forward
-        .checked_shl((64 - 2 * node_kmer.len()) as u32)
-        .unwrap_or(0);
-    *id = node_row;
-    Ok(())
+    associate_abundant(words, map, base, node_row, node_kmer, |slot, forward| {
+        *slot = forward
+            .checked_shl((64 - 2 * node_kmer.len()) as u32)
+            .unwrap_or(0);
+    })
 }
 
 /// Load a flat counting index without duplicate EC blocks. Positional loading retains
