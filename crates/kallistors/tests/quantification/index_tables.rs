@@ -126,10 +126,83 @@ fn index_writes_tables_unless_told_not_to_and_quant_picks_its_engine() {
     let bias = ["--bias", "--transcripts", fasta.to_str().unwrap()];
     assert!(quantify(&bias).contains("classic engine"));
 
-    // An index that cannot have tables is still built and used.
+    // An index is usable when its tables cannot be written.
     fs::remove_file(&tables).unwrap();
+    let blocked = tables.with_extension("tables.partial");
+    fs::create_dir(&blocked).unwrap();
+    let log = run(&[&["index"], &target[..]].concat(), &[&fasta]);
+    assert!(log.contains("the index is complete"), "{log}");
+    assert!(!tables.exists());
+    assert_eq!(fs::read(&index).unwrap(), bare);
+    fs::remove_dir(&blocked).unwrap();
+
+    // An index that cannot have tables is still built and used.
     let log = run(&[&["index", "-k", "21"], &target[..]].concat(), &[&fasta]);
     assert!(log.contains("builds its lookup tables"), "{log}");
     assert!(!tables.exists());
     assert!(!quantify(&[]).contains("index-tables"));
+}
+
+#[test]
+fn bus_with_index_tables_writes_the_same_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    let transcripts = synthetic_transcripts();
+    let (fasta, index) = (path("reference.fa"), path("reference.idx"));
+    write_fasta(&fasta, &transcripts).unwrap();
+    kallistors::index::build_index(&index, std::slice::from_ref(&fasta), Default::default())
+        .unwrap();
+    let (tags, cdna, other) = (path("tags.fq"), path("cdna.fq"), path("other.fq"));
+    write_fastq_pairs(&cdna, &other, &transcripts, 75, 120, 200).unwrap();
+    // Reads from the other strand as well.
+    let mut reads = fs::read_to_string(&cdna).unwrap();
+    reads.push_str(&fs::read_to_string(&other).unwrap());
+    fs::write(&cdna, &reads).unwrap();
+    let mut state = 5u64;
+    let tag_reads: String = (0..reads.lines().count() / 4)
+        .map(|read| {
+            let tag: String = (0..28)
+                .map(|_| {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    char::from(b"ACGT"[(state >> 33) as usize % 4])
+                })
+                .collect();
+            format!("@{read}\n{tag}\n+\n{}\n", "I".repeat(28))
+        })
+        .collect();
+    fs::write(&tags, tag_reads).unwrap();
+
+    let modes: [&[&str]; 5] = [
+        &[],
+        &["--unstranded"],
+        &["--fr-stranded"],
+        &["--rf-stranded"],
+        &["--num"],
+    ];
+    let count = |mode: &[&str], threads: &str| {
+        let out = path("bus");
+        let fixed = ["-x", "10XV3", "-t", threads];
+        let target = ["-i", index.to_str().unwrap(), "-o", out.to_str().unwrap()];
+        let log = run(
+            &[&["bus"], &fixed[..], mode, &target].concat(),
+            &[&tags, &cdna],
+        );
+        let read = |name: &str| fs::read(out.join(name)).unwrap();
+        ([read("output.bus"), read("matrix.ec")], log)
+    };
+    let all = || -> Vec<_> {
+        modes
+            .iter()
+            .flat_map(|mode| ["1", "3"].map(|threads| count(mode, threads)))
+            .collect()
+    };
+    let plain = all();
+    run(&["index-tables", "-i"], &[&index]);
+    let with_tables = all();
+    for ((files, log), (expected, plain_log)) in with_tables.iter().zip(&plain) {
+        assert!(plain_log.contains("index-tables"), "{plain_log}");
+        assert!(!log.contains("index-tables"), "{log}");
+        assert!(expected[0].len() > 1000 && !expected[1].is_empty());
+        assert_eq!(files, expected);
+    }
 }

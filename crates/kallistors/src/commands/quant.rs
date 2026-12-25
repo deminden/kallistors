@@ -212,12 +212,8 @@ pub fn run(args: QuantArgs) -> Result<()> {
         filter.map(|filter| filter.fragment_length),
     )
     .map_err(|err| anyhow!("pseudoalign failed: {err}"))?;
-    let tables = kallistors::pseudoalign::index_tables_path(&args.index);
-    if !classic && !tables.exists() && index.supports_tables() {
-        eprintln!(
-            "[quant] this index loads faster after: kallistors index-tables -i {}",
-            args.index.display()
-        );
+    if !classic {
+        super::suggest_tables("quant", &args.index, &index);
     }
     index.prepare_read_mapping(options, args.threads.max(1));
     run.mark_phase("index_end");

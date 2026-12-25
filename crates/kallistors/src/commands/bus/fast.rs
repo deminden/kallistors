@@ -5,7 +5,7 @@ use std::thread::JoinHandle;
 use anyhow::{Result, anyhow, bail};
 use crossbeam_channel::{Receiver, bounded};
 use kallistors::io::{FastqInput, FastqReader, PackedSeqBatch, PackedSeqBatchSource};
-use kallistors::pseudoalign::BifrostIndex;
+use kallistors::pseudoalign::{BifrostIndex, MappingSession, MatchCacheSize};
 
 mod query_cache;
 pub(super) use query_cache::QueryCache;
@@ -257,6 +257,17 @@ fn produce_batches<'index>(
         None
     };
     let cache = QueryCache::new(index, processing.options);
+    // The tables hold the k-mer filter that workers share. Without them it would
+    // first have to be built.
+    let session = index
+        .has_tables()
+        .then(|| {
+            let size = MatchCacheSize::AUTO.with_repeated_reads_reused(args.threads);
+            MappingSession::new(index, args.threads, size)
+        })
+        .transpose()
+        .map_err(|error| anyhow!("{error}"))?;
+    let worker = || session.as_ref().map(MappingSession::worker);
     let mut processed = 0u64;
     'groups: for group in groups {
         let remaining = processing
@@ -275,10 +286,11 @@ fn produce_batches<'index>(
                     (0..count)
                         .into_par_iter()
                         .with_max_len(256)
-                        .map(map)
+                        .map_init(worker, |_, read| map(read))
                         .collect()
                 })
             } else {
+                let _worker = worker();
                 (0..count).map(map).collect()
             };
             if !emit(results)? {

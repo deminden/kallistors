@@ -180,6 +180,15 @@ impl BifrostIndex {
         }
     }
 
+    /// Whether the index came with its lookup tables.
+    #[doc(hidden)]
+    pub fn has_tables(&self) -> bool {
+        matches!(
+            self.encoded_unitigs.unitig_bases.metadata,
+            encoded::SequenceMetadata::Nodes(..)
+        )
+    }
+
     /// For callers that look at single transcripts of a list.
     #[inline]
     pub(crate) fn assert_plain_lists(&self) {

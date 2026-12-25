@@ -249,12 +249,33 @@ fn build_quant_index(
         IndexUse::Quant,
     )
 }
-/// Load an index for BUS counting: the `quant` layouts without the k-mer filter.
+/// Say how to get tables for an index that has none but could.
+fn suggest_tables(
+    command: &str,
+    path: &std::path::Path,
+    index: &kallistors::pseudoalign::BifrostIndex,
+) {
+    if !kallistors::pseudoalign::index_tables_path(path).exists() && index.supports_tables() {
+        eprintln!(
+            "[{command}] this runs faster after: kallistors index-tables -i {}",
+            path.display()
+        );
+    }
+}
+/// Load an index for BUS counting: with the tables beside it if there are any and `use_tables`,
+/// else the `quant` layouts without the k-mer filter.
 fn build_bus_index(
     path: &std::path::Path,
     threads: usize,
     options: kallistors::pseudoalign::PseudoalignOptions,
+    use_tables: bool,
 ) -> kallistors::Result<kallistors::pseudoalign::BifrostIndex> {
+    if use_tables
+        && let Some(index) =
+            kallistors::pseudoalign::load_with_tables(path, None, options, threads)?
+    {
+        return Ok(index);
+    }
     if use_packed_positions(false, options, false) {
         return kallistors::pseudoalign::build_bifrost_index_bus_packed_threaded(
             path, true, threads,

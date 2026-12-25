@@ -357,8 +357,8 @@ pub fn ec_for_sequence_bifrost_counting<'index>(
     strand: Strand,
     options: PseudoalignOptions,
 ) -> Option<std::borrow::Cow<'index, [u32]>> {
-    index.assert_plain_lists();
     if !counting_filters_supported(index, options) {
+        index.assert_plain_lists();
         return ec_for_sequence_bifrost(index, seq, strand, options).map(std::borrow::Cow::Owned);
     }
     let mut read_ec = core::ec_for_read_bifrost_counting_borrowed(index, seq, strand, options)?;
@@ -367,6 +367,9 @@ pub fn ec_for_sequence_bifrost_counting<'index>(
     }
     if read_ec.ec().is_empty() {
         return None;
+    }
+    if packed::is_packed(read_ec.ec()) {
+        return Some(std::borrow::Cow::Owned(packed::transcripts(read_ec.ec())));
     }
     Some(match read_ec.borrowed {
         Some(ec) => std::borrow::Cow::Borrowed(ec),

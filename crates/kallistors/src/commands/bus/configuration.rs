@@ -374,6 +374,7 @@ pub(super) fn prepare(args: &BusArgs) -> Result<BusConfiguration<'_>> {
 
 pub(super) fn load_index(
     args: &BusArgs,
+    spec: &TechnologySpec,
     index_path: &std::path::Path,
 ) -> Result<kallistors::pseudoalign::BifrostIndex> {
     // Strand filtering needs transcript orientation even without fragment positions.
@@ -397,19 +398,22 @@ pub(super) fn load_index(
             load_strand_annotations,
         )
     } else if counting::supports(args) {
-        super::super::build_bus_index(index_path, args.threads.max(1), options).and_then(|index| {
-            if index.use_shade {
-                // Shade filtering needs the full annotation representation.
-                drop(index);
-                kallistors::pseudoalign::build_bifrost_index_with_positions_threaded(
-                    index_path,
-                    load_strand_annotations,
-                    args.threads.max(1),
-                )
-            } else {
-                Ok(index)
-            }
-        })
+        // Tables serve the packed counting path; the others look at single hits.
+        let use_tables = super::fast::supports(args, spec);
+        super::super::build_bus_index(index_path, args.threads.max(1), options, use_tables)
+            .and_then(|index| {
+                if index.use_shade {
+                    // Shade filtering needs the full annotation representation.
+                    drop(index);
+                    kallistors::pseudoalign::build_bifrost_index_with_positions_threaded(
+                        index_path,
+                        load_strand_annotations,
+                        args.threads.max(1),
+                    )
+                } else {
+                    Ok(index)
+                }
+            })
     } else {
         kallistors::pseudoalign::build_bifrost_index_with_positions_threaded(
             index_path,
@@ -418,6 +422,9 @@ pub(super) fn load_index(
         )
     }
     .map_err(|err| anyhow!("pseudoalign failed: {err}"))?;
+    if super::fast::supports(args, spec) {
+        super::super::suggest_tables("bus", index_path, &index);
+    }
     // All ordinary counting layouts share the exact scanner, including
     // normalized FASTQ and BAM. Input layout does not change selector semantics.
     if counting::supports(args) {
