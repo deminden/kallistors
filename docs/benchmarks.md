@@ -21,6 +21,7 @@ provenance identified in each report:
 The quantification, PBMC and index times of version 0.8.1 are in the
 [README](../README.md#comparison-with-original-kallisto) and as
 [individual runs](quantification-0.8.1-results.json); those of 0.8.0 are [here](quantification-0.8.0-results.json). The three reports above used 0.6.0.
+0.9.0 adds a library function and does not change the engines of the command line.
 
 The reports link complete numeric exports and [frozen protocols](benchmark-provenance.json).
 The recipes below explain preparation and individual runner panels; the frozen protocols and

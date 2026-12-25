@@ -24,7 +24,8 @@ reads and reference target sets. Read results use one warmup and
 the median of three runs. Ratios are **comparator time / kallistors time**; above 1 means
 kallistors finished sooner. Peak RSS is shown as **kallistors / comparator** in GiB.
 
-kallistors is **version 0.8.1** in all rows. Salmon, piscem and alevin-fry were measured earlier, with
+kallistors is **version 0.8.1** in all rows. Version 0.9.0 does not change the
+engines of the command line, so these times were not measured again. Salmon, piscem and alevin-fry were measured earlier, with
 kallistors 0.6.0 on the same machine, and were not rerun.
 
 GENCODE quantification ranges cover the muscle and fibroblast libraries; mature-plus-nascent
@@ -90,7 +91,7 @@ datasets, simulation accuracy, bootstrap modes, individual timings, CPU/RSS and 
 agreement. Completed [sequence-bias results](docs/kallisto-comparison-results.md#completed-sequence-bias-observations)
 have their own section because the abundance estimates differ materially; their timing ratios
 are excluded from the table above. See the [benchmark guide](docs/benchmarks.md) for preparation
-and methodology, and the [0.8.1 notes](docs/releases/0.8.1.md) for release changes.
+and methodology, and the [0.9.0 notes](docs/releases/0.9.0.md) for release changes.
 
 ## Index construction
 
@@ -205,7 +206,8 @@ kallistors = { git = "https://github.com/deminden/kallistors" }
 ```
 
 See [Rust examples and configuration](docs/development.md#using-the-rust-library) for index
-construction, paired-end quantification, threading and fragment sampling.
+construction, paired-end quantification, counts for both library orientations, threading and fragment
+sampling.
 
 ## Documentation
 
@@ -214,7 +216,7 @@ construction, paired-end quantification, threading and fragment sampling.
   [Salmon/piscem](docs/salmon-piscem-results.md), [original kallisto](docs/kallisto-comparison-results.md)
   and [mapping-only tools](docs/mapping-comparison-results.md).
 - [Development guide](docs/development.md): Rust API examples, testing, debugging and source layout.
-- [Release notes](docs/releases/0.8.1.md).
+- [Release notes](docs/releases/0.9.0.md).
 
 ## Contributing
 

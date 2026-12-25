@@ -14,6 +14,8 @@ separate compatibility checks.
   hits used to reject incompatible mappings.
 - `--fr-stranded` and `--rf-stranded` retain strand annotations. A mapped mate rejected by
   strand rejects the pair; a genuinely unmapped mate can still allow its matching partner.
+- The library functions that count [both orientations in one pass](development.md#count-both-library-orientations-in-one-pass)
+  give the classes of one run without a strand flag and one run with each. Original kallisto has no such mode.
 - Paired effective lengths use the empirical fragment histogram. The default
   [sampling policy](fragment_length_sampling.md) follows original kallisto's 10,000-observation
   goal and 8 MiB sequence buffers. With several threads the sample can exceed the goal; it is

@@ -57,6 +57,9 @@ kallistors quant -i transcripts.idx -o counts -t 8 --rf-stranded \
 The same strand flags apply to single-end reads together with `--single -l MEAN -s SD`.
 Choose only one strand flag; omit both for an unstranded library.
 
+If you need the counts of both orientations, Rust programs can get them
+[in one mapping pass](development.md#count-both-library-orientations-in-one-pass).
+
 ### Default and classic engine
 
 Version 0.8 has a new default engine for `quant`. It applies the same mapping rules and runs

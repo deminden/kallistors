@@ -85,6 +85,52 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 `MatchCacheSize::AUTO` uses the same [budget](match-cache.md) as `quant`.
 
+### Count both library orientations in one pass
+
+`pseudoalign_paired_bifrost_oriented_threaded` and `pseudoalign_single_end_bifrost_oriented_threaded` return the counts of
+an unstranded run and, for each class, the fragments that `StrandSpecific::FR` and `StrandSpecific::RF` would keep. The
+filters apply to each fragment, so a read from two overlapping genes on opposite strands can belong to one gene in each
+orientation. Load the index with strand annotations, as below.
+
+```rust
+use std::error::Error;
+use std::path::Path;
+
+use kallistors::io::open_fastq_reader;
+use kallistors::pseudoalign::{
+    build_bifrost_index_with_positions, pseudoalign_paired_bifrost_oriented_threaded,
+    PseudoalignOptions,
+};
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let index = build_bifrost_index_with_positions(Path::new("path/to/index.idx"), true)?;
+    let mut reads_1 = open_fastq_reader(Path::new("reads_1.fq.gz"))?;
+    let mut reads_2 = open_fastq_reader(Path::new("reads_2.fq.gz"))?;
+    let (counts, orientations) = pseudoalign_paired_bifrost_oriented_threaded(
+        &index,
+        &mut reads_1,
+        &mut reads_2,
+        PseudoalignOptions::default(),
+        8,
+    )?;
+
+    // The gene of each transcript, in index order, as numbers below `genes`.
+    let gene_of: Vec<u32> = Vec::new();
+    let genes = 0;
+    let [forward, reverse] = orientations.unique_to_groups(&counts, &gene_of, genes);
+    println!("aligned: {}, by orientation: {:?}", counts.reads_aligned, orientations.aligned());
+    println!("unique to one gene: {forward:?} {reverse:?}");
+    Ok(())
+}
+```
+
+Classes that occur in one orientation only are in `extra_classes`; `forward` and `reverse` list the classes of `EcCounts`
+first and these after them. Bias, union, no-jump and diagnostic modes and shades return an error.
+
+To keep only one orientation, set `PseudoalignOptions::strand_specific` to `StrandSpecific::FR` or `StrandSpecific::RF`
+with `Strand::Unstranded`. `Strand::Forward` and `Strand::Reverse` are the direction of k-mers in the index graph, not the
+orientation of the library.
+
 ### Quantify paired-end reads
 
 ```rust
@@ -417,6 +463,7 @@ See the benchmark guide for runnable commands, manifests, trimming and reporting
 | Worker caches and ownership | `pseudoalign/core/runtime.rs` owns thread-local context; `runtime/{match_cache,minimizer_cache,block_cache,budget}.rs` own cache records, lookup policies and scoped allocation |
 | Reuse of repeated reads and list intersections by the default engine of `quant` | `pseudoalign/core/fast/seen.rs` |
 | Single/paired counting and sampling | `pseudoalign/{single,paired}.rs`; `paired/mates.rs` has the rules for the two mates of a pair and `paired/sampling.rs` the fragment quota; single-end fragment/strand filtering is shared across serial and batched counting |
+| Counts for both library orientations in one pass | `pseudoalign/oriented.rs` merges the classes; `core/fast.rs` and `core/fast/seen.rs` map a read and reuse its answers for both orientations |
 | Threaded input and EC aggregation | `pseudoalign/threaded.rs`; `threaded/paired_batches.rs` cuts pairs into sampling buffers and orders their quotas |
 | EC dumps, minimizer lookup and read traces | `pseudoalign/diagnostics/{ec_dump,minimizer,tracing,paired}.rs` |
 | Classic EM: scheduling and arithmetic | `quant/mod.rs` coordinates `quant/work.rs`; `quant/components.rs` groups independent components and `components/{scalar,parallel}.rs` schedule their exact updates |
@@ -444,6 +491,7 @@ Changes to EM must preserve per-transcript addition order and convergence rules.
 | Workload | Route |
 | --- | --- |
 | Ordinary single-end and paired-end bulk, unstranded or FR/RF | Encoded fast scanner at one or multiple threads; counting batches reuse worker scratch |
+| Both library orientations in one pass (library only) | Encoded fast scanner; each fragment is filtered for FR and for RF after one scan |
 | Fragment and bias sampling | Retain placement/hit observations while sampling; use count-only shortcuts when the required quotas are complete and filters permit |
 | Standard single-cDNA BUS FASTQ layouts | Packed sequence input and exact shared cDNA-answer cache |
 | Compound, tagged and paired BUS FASTQ layouts; ordinary BAM counting | Normalize required input fields, then use shared counting; single-cDNA reads reuse the exact answer cache and paired reads use the paired counting API |

@@ -14,7 +14,7 @@ mature-plus-nascent RNA. The commands are the same for both references.
 Native release builds on the same Apple Silicon machine, eight requested threads, one warmup and the
 median of three measured runs. **Speedup = comparator wall time / kallistors wall time**.
 
-kallistors is version 0.8.1. Salmon, piscem and alevin-fry, and kallisto on mature-plus-nascent RNA and
+kallistors is version 0.8.1; version 0.9.0 has the same engines. Salmon, piscem and alevin-fry, and kallisto on mature-plus-nascent RNA and
 PBMC, were measured with kallistors 0.6.0 on the same machine.
 
 ### Full transcript quantification
@@ -70,6 +70,8 @@ runs and frozen input/tool provenance:
 - Build and load kallisto v13-compatible transcriptome indexes from transcript FASTA.
 - Quantify paired-end and single-end reads, including stranded libraries, optional
   sequence-bias correction and bootstrap samples.
+- From Rust, count both library orientations in one mapping pass, with the fragments that belong
+  to a single gene.
 - Write kallisto-style `abundance.tsv`, `run_info.json` and `abundance.h5` output.
 - Generate single-cell BUS output for supported technologies, including 10x Genomics,
   with supported FASTQ/BAM input and BAM output workflows.
