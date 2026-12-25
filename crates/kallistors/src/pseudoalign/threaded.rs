@@ -6,6 +6,7 @@ use std::time::Instant;
 use crossbeam_channel::{Receiver, Sender, bounded};
 
 use super::core::{MatchCacheBudgetScope, ScopedEcPairs, SeenReads};
+use super::oriented::{self, FinishedTallies, OrientationCounts, Tallies};
 use super::paired::FragmentLengthSampler;
 use super::utils::{EcCountMap, SharedEcPool};
 use super::{BifrostIndex, EcCounts, FragmentFilter, PseudoalignOptions, Strand};
@@ -121,6 +122,76 @@ pub fn pseudoalign_single_end_bifrost_with_options_threaded<
     )
 }
 
+/// Map single-end reads once and count their classes as
+/// `pseudoalign_single_end_bifrost_with_options_threaded` does, without a
+/// fragment filter, and also as it would for each `StrandSpecific` mode.
+///
+/// The index needs strand annotations, as from
+/// `build_bifrost_index_with_positions`.
+///
+/// # Errors
+/// If reading fails, or with options or an index that orientation counts do
+/// not support: bias, union, no-jump and diagnostic modes and shades.
+pub fn pseudoalign_single_end_bifrost_oriented_threaded<R: PackedSeqBatchSource + Send>(
+    index: &BifrostIndex,
+    reader: &mut R,
+    options: PseudoalignOptions,
+    threads: usize,
+) -> Result<(EcCounts, OrientationCounts)> {
+    oriented::check(index, options)?;
+    with_producer(
+        |tx| produce_batches(reader, tx, 4_096),
+        |next| {
+            map_on_workers(
+                index,
+                options,
+                threads.max(1),
+                true,
+                |batches: Receiver<PackedSeqBatch>, worker| {
+                    let Worker {
+                        counts,
+                        pairs,
+                        tallies,
+                        ..
+                    } = worker;
+                    let tallies = tallies.as_mut().expect("orientation tallies");
+                    while let Ok(batch) = batches.recv() {
+                        super::core::oriented_batch(
+                            index,
+                            |at| [batch.seq(at)],
+                            0..batch.len(),
+                            options,
+                            true,
+                            pairs,
+                            |mates, reuse| {
+                                counts.reads_processed = counts.reads_processed.saturating_add(1);
+                                let counted =
+                                    tallies.count(mates, reuse, options.strand_specific, |_, _| ());
+                                counts.reads_aligned =
+                                    counts.reads_aligned.saturating_add(u64::from(counted));
+                            },
+                        );
+                    }
+                    Ok(())
+                },
+                |batches| {
+                    while let Some(batch) = next()? {
+                        batches.send(batch).map_err(|_| queue_closed())?;
+                    }
+                    Ok(())
+                },
+            )
+        },
+    )
+    .map(with_orientations)
+}
+
+fn with_orientations(
+    (counts, orientations): (EcCounts, Option<OrientationCounts>),
+) -> (EcCounts, OrientationCounts) {
+    (counts, orientations.expect("requested orientation counts"))
+}
+
 /// Single-end mapping over sequence batches in input order, from any source.
 pub(crate) fn single_end_pipeline<'index>(
     index: &'index BifrostIndex,
@@ -155,6 +226,7 @@ pub(crate) fn single_end_pipeline<'index>(
         index,
         options,
         threads,
+        false,
         |batches: Receiver<PackedSeqBatch>, worker| {
             while let Ok(batch) = batches.recv() {
                 map(batch, worker);
@@ -168,6 +240,7 @@ pub(crate) fn single_end_pipeline<'index>(
             Ok(())
         },
     )
+    .map(|(counts, _)| counts)
 }
 
 /// What one thread needs to map batches and count their classes.
@@ -175,6 +248,8 @@ struct Worker<'index> {
     pairs: ScopedEcPairs<'index>,
     counts: EcCounts,
     map: EcCountMap,
+    /// Take the place of `map` when both orientations are counted.
+    tallies: Option<Tallies>,
 }
 
 /// Map everything on this thread.
@@ -189,6 +264,7 @@ fn map_here<'index>(
         pairs: ScopedEcPairs::new(index, 1),
         counts: EcCounts::new(options.bias),
         map: EcCountMap::default(),
+        tallies: None,
     };
     map(&mut worker)?;
     super::utils::expand_lists(&mut worker.counts);
@@ -196,14 +272,16 @@ fn map_here<'index>(
 }
 
 /// Map on `threads` workers what `feed` sends from this thread, and merge
-/// their counts. The error of `feed` is reported ahead of a worker's.
+/// their counts, `oriented` ones for both orientations. The error of `feed` is
+/// reported ahead of a worker's.
 fn map_on_workers<'index, T: Send>(
     index: &'index BifrostIndex,
     options: PseudoalignOptions,
     threads: usize,
+    oriented: bool,
     map: impl Fn(Receiver<T>, &mut Worker<'index>) -> Result<()> + Sync,
     feed: impl FnOnce(&Sender<T>) -> Result<()>,
-) -> Result<EcCounts> {
+) -> Result<(EcCounts, Option<OrientationCounts>)> {
     let entries = options
         .match_cache_size
         .allocation(threads)?
@@ -223,13 +301,17 @@ fn map_on_workers<'index, T: Send>(
             pairs: ScopedEcPairs::new(index, threads).with_seen_reads(seen.as_ref(), threads),
             counts: EcCounts::new(options.bias),
             map: EcCountMap::shared(Arc::clone(&lists)),
+            tallies: oriented.then(|| Tallies::new(&lists)),
         };
         map(batches, &mut worker)?;
         let Worker {
-            map, mut counts, ..
+            map,
+            mut counts,
+            tallies,
+            ..
         } = worker;
         let ids = map.finish_shared(&mut counts);
-        Ok((counts, ids))
+        Ok((counts, ids, tallies.map(Tallies::finish)))
     };
     let work = &work;
     thread::scope(|scope| {
@@ -246,19 +328,19 @@ fn map_on_workers<'index, T: Send>(
         drop(receiver);
         let fed = feed(&sender);
         drop(sender);
-        let merged = join_workers(handles, &lists, options.bias);
+        let merged = join_workers(handles, &lists, options);
         timing::add_duration(Stage::Pseudoalign, start.elapsed());
         fed.and(merged)
     })
 }
 
-type WorkerResult = Result<(EcCounts, Vec<u32>)>;
+type WorkerResult = Result<(EcCounts, Vec<u32>, Option<FinishedTallies>)>;
 
 fn join_workers(
     handles: Vec<thread::ScopedJoinHandle<'_, WorkerResult>>,
     pool: &SharedEcPool,
-    bias: bool,
-) -> Result<EcCounts> {
+    options: PseudoalignOptions,
+) -> Result<(EcCounts, Option<OrientationCounts>)> {
     let threads = handles.len();
     // Join all of them before an error returns.
     let results: Vec<WorkerResult> = handles
@@ -271,10 +353,25 @@ fn join_workers(
         .collect();
     let workers = results.into_iter().collect::<Result<Vec<_>>>()?;
     let start = Instant::now();
-    let mut merged = EcCounts::new(bias);
-    super::utils::merge_shared_ec_counts(&mut merged, workers, pool, threads);
+    let mut merged = EcCounts::new(options.bias);
+    let mut tallies = Vec::new();
+    let mut counts = Vec::with_capacity(threads);
+    for (worker, ids, oriented) in workers {
+        counts.push((worker, ids));
+        tallies.extend(oriented);
+    }
+    let orientations = if tallies.is_empty() {
+        super::utils::merge_shared_ec_counts(&mut merged, counts, pool, threads);
+        None
+    } else {
+        for (worker, _) in counts {
+            super::utils::merge_ec_counts(&mut merged, &mut EcCountMap::default(), worker);
+        }
+        let mode = options.strand_specific;
+        Some(oriented::merge(&mut merged, tallies, mode, pool, threads))
+    };
     timing::add_duration(Stage::EcMerge, start.elapsed());
-    Ok(merged)
+    Ok((merged, orientations))
 }
 
 fn queue_closed() -> Error {
@@ -320,14 +417,54 @@ pub fn pseudoalign_paired_bifrost_with_options_threaded<
             threads,
         );
     }
-    // One decoding thread per mate file, zipped batch by batch.
+    paired_from_readers(index, reader1, reader2, strand, options, threads, false)
+        .map(|(counts, _)| counts)
+}
+
+/// Map read pairs once and count their classes as
+/// `pseudoalign_paired_bifrost_with_options_threaded` does, and also as it
+/// would for each `StrandSpecific` mode.
+///
+/// The index needs strand annotations, as from
+/// `build_bifrost_index_with_positions`.
+///
+/// # Errors
+/// If reading fails, the files differ in length, or with options or an index
+/// that orientation counts do not support: bias, union, no-jump and
+/// diagnostic modes and shades.
+pub fn pseudoalign_paired_bifrost_oriented_threaded<
+    R1: PackedSeqBatchSource + Send,
+    R2: PackedSeqBatchSource + Send,
+>(
+    index: &BifrostIndex,
+    reader1: &mut R1,
+    reader2: &mut R2,
+    options: PseudoalignOptions,
+    threads: usize,
+) -> Result<(EcCounts, OrientationCounts)> {
+    oriented::check(index, options)?;
+    let (strand, threads) = (Strand::Unstranded, threads.max(1));
+    paired_from_readers(index, reader1, reader2, strand, options, threads, true)
+        .map(with_orientations)
+}
+
+/// One decoding thread per mate file, zipped batch by batch.
+fn paired_from_readers(
+    index: &BifrostIndex,
+    reader1: &mut (impl PackedSeqBatchSource + Send),
+    reader2: &mut (impl PackedSeqBatchSource + Send),
+    strand: Strand,
+    options: PseudoalignOptions,
+    threads: usize,
+    oriented: bool,
+) -> Result<(EcCounts, Option<OrientationCounts>)> {
     thread::scope(|scope| {
         let (left_tx, left_rx) = bounded::<PackedSeqBatch>(1);
         let (right_tx, right_rx) = bounded::<PackedSeqBatch>(1);
         let read_start = Instant::now();
         let left = scope.spawn(move || produce_batches(reader1, &left_tx, super::BATCH_SIZE / 2));
         let right = scope.spawn(move || produce_batches(reader2, &right_tx, super::BATCH_SIZE / 2));
-        let consumed = paired_pipeline(
+        let consumed = paired_workers(
             index,
             &mut || match (left_rx.recv().ok(), right_rx.recv().ok()) {
                 (None, None) => Ok(None),
@@ -337,6 +474,7 @@ pub fn pseudoalign_paired_bifrost_with_options_threaded<
             strand,
             options,
             threads,
+            oriented,
         );
         // Release blocked senders before joining producers after an error.
         drop(left_rx);
@@ -357,13 +495,51 @@ pub fn pseudoalign_paired_bifrost_with_options_threaded<
 }
 
 /// Paired mapping over batches of both mates in input order, from any source.
-pub(crate) fn paired_pipeline<'index>(
-    index: &'index BifrostIndex,
+pub(crate) fn paired_pipeline(
+    index: &BifrostIndex,
     next: &mut dyn FnMut() -> Result<Option<(PackedSeqBatch, PackedSeqBatch)>>,
     strand: Strand,
     options: PseudoalignOptions,
     threads: usize,
 ) -> Result<EcCounts> {
+    if threads > 1 {
+        return paired_workers(index, next, strand, options, threads, false)
+            .map(|(counts, _)| counts);
+    }
+    let samples = options.fragment_length_samples;
+    let sampler = FragmentLengthSampler::new(samples);
+    map_here(index, options, |worker| {
+        while let Some((left, right)) = next()? {
+            if left.len() != right.len() {
+                return Err(mate_mismatch());
+            }
+            super::paired::pseudoalign_paired_bifrost_batch_into(
+                index,
+                &left,
+                &right,
+                0..left.len(),
+                strand,
+                options,
+                &mut worker.counts,
+                &mut worker.map,
+                (samples != 0).then_some(&sampler),
+                &mut worker.pairs,
+                None,
+            )?;
+        }
+        Ok(())
+    })
+}
+
+/// `paired_pipeline` on worker threads, `oriented` for both orientations.
+fn paired_workers<'index>(
+    index: &'index BifrostIndex,
+    next: &mut dyn FnMut() -> Result<Option<(PackedSeqBatch, PackedSeqBatch)>>,
+    strand: Strand,
+    options: PseudoalignOptions,
+    threads: usize,
+    oriented: bool,
+) -> Result<(EcCounts, Option<OrientationCounts>)> {
     let samples = options.fragment_length_samples;
     let map = |left: &PackedSeqBatch,
                right: &PackedSeqBatch,
@@ -381,27 +557,16 @@ pub(crate) fn paired_pipeline<'index>(
             &mut worker.map,
             (samples != 0).then_some(sampler),
             &mut worker.pairs,
+            worker.tallies.as_mut(),
         )
     };
-    if threads <= 1 {
-        let sampler = FragmentLengthSampler::new(samples);
-        return map_here(index, options, |worker| {
-            while let Some((left, right)) = next()? {
-                if left.len() != right.len() {
-                    return Err(mate_mismatch());
-                }
-                map(&left, &right, 0..left.len(), &sampler, worker)?;
-            }
-            Ok(())
-        });
-    }
-
     let sampler = OrderedSampler::new(samples, threads);
     let sampler = &sampler;
     map_on_workers(
         index,
         options,
         threads,
+        oriented,
         |batches: Receiver<(u64, Vec<PairedChunk>)>, worker| {
             // A worker that stops early must not leave others waiting.
             let abort = AbortOnDrop(sampler);

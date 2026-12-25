@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.9.0
+
+See the [0.9.0 release notes](docs/releases/0.9.0.md).
+
+### Added
+
+- Library: `pseudoalign_paired_bifrost_oriented_threaded` and `pseudoalign_single_end_bifrost_oriented_threaded` count
+  equivalence classes for both library orientations in one mapping pass. Their `OrientationCounts` equal two more runs with
+  `StrandSpecific::FR` and `StrandSpecific::RF`, and `OrientationCounts::unique_to_groups` sums the fragments that
+  belong to a single gene.
+
+The command line and all results are unchanged.
+
 ## 0.8.1
 
 See the [0.8.1 release notes](docs/releases/0.8.1.md).

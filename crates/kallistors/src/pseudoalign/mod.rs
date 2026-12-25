@@ -29,6 +29,7 @@ mod fingerprints;
 mod io;
 mod minimizers;
 mod onlist;
+mod oriented;
 mod packed;
 mod paired;
 mod paired_counting;
@@ -71,6 +72,7 @@ pub(super) use ec::{
 };
 pub use onlist::TranscriptNames;
 use onlist::{read_onlist, read_onlist_with_lengths};
+pub use oriented::OrientationCounts;
 pub use paired::{
     pseudoalign_paired_bifrost_debug_with_options, pseudoalign_paired_bifrost_debug_with_strand,
     pseudoalign_paired_bifrost_with_options, pseudoalign_paired_bifrost_with_strand,
@@ -87,7 +89,8 @@ pub use single::{
     pseudoalign_single_end_bifrost_with_strand_and_filter,
 };
 pub use threaded::{
-    pseudoalign_paired_bifrost_with_options_threaded,
+    pseudoalign_paired_bifrost_oriented_threaded, pseudoalign_paired_bifrost_with_options_threaded,
+    pseudoalign_single_end_bifrost_oriented_threaded,
     pseudoalign_single_end_bifrost_with_options_threaded,
 };
 pub(super) use utils::add_ec_count;
@@ -584,6 +587,9 @@ impl<'index> BorrowedReadEc<'index> {
             read,
             borrowed: None,
         }
+    }
+    fn rejected(&self) -> bool {
+        self.read.hard_reject_pair
     }
     fn ec(&self) -> &[u32] {
         self.borrowed.unwrap_or(&self.read.ec)

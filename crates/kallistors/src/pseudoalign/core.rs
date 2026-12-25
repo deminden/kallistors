@@ -5,7 +5,7 @@
 
 mod count;
 mod fast;
-pub(crate) use fast::{Reuse, ScopedEcPairs, SeenReads};
+pub(crate) use fast::{OrientedRead, Reuse, ScopedEcPairs, SeenReads, Sides, oriented_batch};
 mod filters;
 mod local;
 mod matcher;

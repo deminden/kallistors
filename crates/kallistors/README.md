@@ -114,7 +114,7 @@ for sequence-specific bias correction during quantification.
 
 ```toml
 [dependencies]
-kallistors = "0.8.1"
+kallistors = "0.9.0"
 ```
 
 The library exposes index construction/loading, pseudoalignment and transcript quantification.
@@ -132,6 +132,6 @@ outside the supported surface. Long-read filtering is available for BUS workflow
 - [Rust API examples](https://github.com/deminden/kallistors/blob/main/docs/development.md#using-the-rust-library)
 - [Supported behavior and compatibility limits](https://github.com/deminden/kallistors/blob/main/docs/compatibility.md)
 - [Match-cache memory settings](https://github.com/deminden/kallistors/blob/main/docs/match-cache.md)
-- [0.8.1 release notes](https://github.com/deminden/kallistors/blob/v0.8.1/docs/releases/0.8.1.md)
+- [0.9.0 release notes](https://github.com/deminden/kallistors/blob/v0.9.0/docs/releases/0.9.0.md)
 
 Licensed under the MIT License; see the included `LICENSE` file.

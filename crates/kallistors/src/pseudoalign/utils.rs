@@ -178,19 +178,32 @@ impl SharedEcPool {
         workers: &[(Vec<u32>, Vec<u32>)],
         threads: usize,
     ) -> (Vec<Vec<u32>>, Vec<u32>) {
+        let (classes, [counts]) = self.merge_sets(&[workers], threads);
+        (classes, counts)
+    }
+
+    /// Every EC once, with the summed counts of each set of workers.
+    pub(crate) fn merge_sets<const SETS: usize>(
+        &self,
+        sets: &[impl AsRef<[(Vec<u32>, Vec<u32>)]>; SETS],
+        threads: usize,
+    ) -> (Vec<Vec<u32>>, [Vec<u32>; SETS]) {
         let mut base = Vec::with_capacity(SHARDS);
         let mut total = 0;
         for shard in &self.shards {
             base.push(total);
             total += shard.lock().expect("EC pool poisoned").keys.len();
         }
-        let mut counts = vec![0u32; total];
-        for (ids, local) in workers {
-            for (&id, &count) in ids.iter().zip(local) {
-                let slot = &mut counts[base[id as usize % SHARDS] + id as usize / SHARDS];
-                *slot = slot.saturating_add(count);
+        let counts = std::array::from_fn(|set| {
+            let mut counts = vec![0u32; total];
+            for (ids, local) in sets[set].as_ref() {
+                for (&id, &count) in ids.iter().zip(local) {
+                    let slot = &mut counts[base[id as usize % SHARDS] + id as usize / SHARDS];
+                    *slot = slot.saturating_add(count);
+                }
             }
-        }
+            counts
+        });
         let next = std::sync::atomic::AtomicUsize::new(0);
         let copy = || {
             let mut out = Vec::new();

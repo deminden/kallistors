@@ -158,6 +158,7 @@ pub(crate) fn pseudoalign_paired_bifrost_batch_into<'index>(
     ec_map: &mut EcCountMap,
     sampling: Option<&FragmentLengthSampler>,
     pairs: &mut super::core::ScopedEcPairs<'index>,
+    oriented: Option<&mut super::oriented::Tallies>,
 ) -> Result<()> {
     if left_batch.len() != right_batch.len() {
         return Err(Error::InvalidFormat("paired FASTQ length mismatch".into()));
@@ -188,6 +189,24 @@ pub(crate) fn pseudoalign_paired_bifrost_batch_into<'index>(
         sampled += 1;
         sampled < fragment_budget
     };
+    if let Some(tallies) = oriented {
+        count_paired_oriented_batch(
+            index,
+            [left_batch, right_batch],
+            read_range,
+            options,
+            counts,
+            pairs,
+            tallies,
+            (fragment_budget != 0).then_some(&mut observe),
+        );
+        if let Some(sampler) = sampling {
+            sampler.submit(sampled);
+        }
+        counts.fragment_length_stats = (frag_stats.count() > 0).then_some(frag_stats);
+        counts.fragment_length_hist = counts.fragment_length_stats.as_ref().map(|_| frag_hist);
+        return Ok(());
+    }
     // Fragment sampling reads only each mate's EC and best placement, which the
     // borrowed scanner also keeps. Bias observations still need full records.
     if (fragment_budget == 0 || super::core::paired_counting_batch_supported(index, options))
@@ -277,6 +296,48 @@ pub(crate) fn pseudoalign_paired_bifrost_batch_into<'index>(
     counts.fragment_length_stats = (frag_stats.count() > 0).then_some(frag_stats);
     counts.fragment_length_hist = counts.fragment_length_stats.as_ref().map(|_| frag_hist);
     Ok(())
+}
+
+/// `count_paired_borrowed_batch` for both library orientations. The caller has
+/// checked the options with `oriented::check` and the range.
+#[allow(clippy::too_many_arguments)]
+fn count_paired_oriented_batch<'index>(
+    index: &'index BifrostIndex,
+    [left, right]: [&PackedSeqBatch; 2],
+    range: std::ops::Range<usize>,
+    options: PseudoalignOptions,
+    counts: &mut EcCounts,
+    pairs: &mut super::core::ScopedEcPairs<'index>,
+    tallies: &mut super::oriented::Tallies,
+    mut observe: Option<&mut dyn FnMut(usize) -> bool>,
+) {
+    super::core::oriented_batch(
+        index,
+        // SAFETY: only called with positions inside the validated range.
+        |at| unsafe { [left.seq_unchecked(at), right.seq_unchecked(at)] },
+        range,
+        options,
+        // Known answers have no placements to sample lengths from.
+        observe.is_none(),
+        pairs,
+        |mates, reuse| {
+            counts.reads_processed = counts.reads_processed.saturating_add(1);
+            let counted = tallies.count(mates, reuse, options.strand_specific, |ec, mates| {
+                if let (Some(sample), [Some(a), Some(b)]) = (observe.as_mut(), mates)
+                    && !a.read.ec().is_empty()
+                    && !b.read.ec().is_empty()
+                    && let Some(tr) = super::packed::single(ec)
+                    && let Some(length) =
+                        estimate_fragment_length_for_pair(index, tr, &a.read.read, &b.read.read)
+                    && (length as usize) < super::MAX_FRAG_LEN as usize
+                    && !sample(length as usize)
+                {
+                    observe = None;
+                }
+            });
+            counts.reads_aligned = counts.reads_aligned.saturating_add(u64::from(counted));
+        },
+    );
 }
 
 // This caller has validated the paired range. `observe` receives fragment

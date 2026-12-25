@@ -342,6 +342,103 @@ pub(crate) fn try_single_counting_batch<'index>(
     true
 }
 
+/// What the two strand filters leave of the class of a read.
+#[derive(Debug)]
+pub(crate) enum Sides<'index> {
+    /// All of it in forward orientation of the library, nothing in reverse.
+    Forward,
+    /// The other way round.
+    Reverse,
+    /// These parts, forward first.
+    Parts(Box<[std::borrow::Cow<'index, [u32]>; 2]>),
+}
+
+/// A mapped read with its class before any strand filter.
+#[derive(Debug)]
+pub(crate) struct OrientedRead<'index> {
+    pub(crate) read: BorrowedReadEc<'index>,
+    pub(crate) sides: Sides<'index>,
+}
+
+/// Map a batch of reads or pairs for both orientations. As
+/// `try_paired_counting_batch`, for options it supports, but strand filters
+/// are left to `count`. `reads` gives the reads at a position of the batch.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn oriented_batch<'index, 'reads, const MATES: usize>(
+    index: &'index BifrostIndex,
+    reads: impl Fn(usize) -> [&'reads [u8]; MATES],
+    range: std::ops::Range<usize>,
+    options: PseudoalignOptions,
+    reuse: bool,
+    pairs: &mut ScopedEcPairs<'index>,
+    mut count: impl FnMut([Option<OrientedRead<'index>>; MATES], Option<&mut Reuse>),
+) {
+    super::runtime::ensure_cache_context(index);
+    with_batch_scanner(index, reuse, pairs, |cache, scratch, table, prefetch| {
+        let end = range.end;
+        let mut ahead = Lookahead::<MATES>::new();
+        if prefetch {
+            for next in range.start..(range.start + lookahead::DEPTH).min(end) {
+                ahead.advance(index, cache, table, &reads);
+                ahead.start(cache, table, next, reads(next));
+            }
+        }
+        for idx in range {
+            let (keys, first) = (ahead.keys(idx), ahead.first(idx));
+            if prefetch {
+                ahead.advance(index, cache, table, &reads);
+                let next = idx + lookahead::DEPTH;
+                if next < end {
+                    ahead.start(cache, table, next, reads(next));
+                }
+            }
+            let mut mates = [const { None }; MATES];
+            for (mate, seq) in reads(idx).into_iter().enumerate() {
+                if seq.len() < index.k {
+                    continue;
+                }
+                if let Some(table) = table
+                    && let Some(known) = table.get_oriented(keys[mate])
+                {
+                    mates[mate] = known;
+                } else {
+                    scratch.clear();
+                    scratch.first = first[mate];
+                    let read = ec_for_read_bifrost_fast_with_cache::<false, true, true>(
+                        index,
+                        seq,
+                        Strand::Unstranded,
+                        None,
+                        options,
+                        cache,
+                        scratch,
+                    );
+                    let mut read = read.map(|read| OrientedRead {
+                        sides: super::super::oriented::sides(index, &read, mate == 0),
+                        read,
+                    });
+                    if table.is_some()
+                        && let Some(reuse) = &mut scratch.reuse
+                    {
+                        reuse
+                            .table
+                            .store_oriented(keys[mate], read.as_mut(), &mut reuse.lists);
+                    }
+                    mates[mate] = read;
+                }
+                // Rejects the whole pair.
+                if mates[mate]
+                    .as_ref()
+                    .is_some_and(|mate| mate.read.rejected())
+                {
+                    break;
+                }
+            }
+            count(mates, scratch.reuse.as_mut().filter(|_| table.is_some()));
+        }
+    });
+}
+
 /// Whether `try_paired_counting_batch` accepts this index and policy.
 pub(crate) fn paired_counting_batch_supported(
     index: &BifrostIndex,

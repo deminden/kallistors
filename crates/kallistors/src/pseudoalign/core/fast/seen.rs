@@ -16,6 +16,7 @@
 
 use super::super::super::utils::{EcLists, SharedEcPool};
 use super::super::super::{BorrowedReadEc, ReadEc};
+use super::{OrientedRead, Sides};
 use crate::util::memory::{Plain, zeroed};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -37,6 +38,11 @@ unsafe impl Plain for Set {}
 const ADDRESS_BITS: u32 = 48;
 const UNMAPPED: u64 = 1;
 const REJECTED: u64 = 2;
+/// Lists are aligned to four bytes, so the last bits of an address are free.
+/// They hold the orientation of a read where `store_oriented` was used.
+const SIDE_BITS: u64 = 3;
+const FORWARD: u64 = 1;
+const REVERSE: u64 = 2;
 
 pub(crate) struct SeenReads {
     reads: Answers,
@@ -181,7 +187,7 @@ impl SeenReads {
         if len == 0 {
             return &[];
         }
-        let start = (answer & ((1 << ADDRESS_BITS) - 1)) as usize as *const u32;
+        let start = (answer & ((1 << ADDRESS_BITS) - 1) & !SIDE_BITS) as usize as *const u32;
         // SAFETY: `store` took the address from a list of `len` transcripts
         // in the index or in `lists`. Both outlive the mapping run, and a
         // table serves a single run.
@@ -232,6 +238,64 @@ impl SeenReads {
             self.reads.put(key, answer);
         }
         Some(list)
+    }
+
+    /// `get` for a read that `store_oriented` stored. A read with parts for
+    /// both orientations counts as unknown.
+    #[inline]
+    #[allow(clippy::option_option)]
+    pub(super) fn get_oriented<'index>(
+        &self,
+        key: ReadKey,
+    ) -> Option<Option<OrientedRead<'index>>> {
+        let answer = self.reads.answer(key)?;
+        if answer == UNMAPPED {
+            return Some(None);
+        }
+        let sides = if answer != REJECTED && answer & SIDE_BITS == REVERSE {
+            Sides::Reverse
+        } else if answer == REJECTED || answer & SIDE_BITS == FORWARD {
+            Sides::Forward
+        } else {
+            return None;
+        };
+        let read = BorrowedReadEc {
+            read: ReadEc {
+                hard_reject_pair: answer == REJECTED,
+                ..ReadEc::unplaced(Vec::new())
+            },
+            borrowed: Some(Self::list(answer)),
+        };
+        Some(Some(OrientedRead { read, sides }))
+    }
+
+    /// Remember a mapped read with its orientation, and refer to the
+    /// permanent copy of its class.
+    pub(super) fn store_oriented(
+        &self,
+        key: ReadKey,
+        read: Option<&mut OrientedRead<'_>>,
+        lists: &mut EcLists,
+    ) {
+        let Some(OrientedRead { read, sides }) = read else {
+            return self.reads.put(key, UNMAPPED);
+        };
+        if read.rejected() || read.ec().is_empty() {
+            let answer = if read.rejected() { REJECTED } else { UNMAPPED };
+            return self.reads.put(key, answer);
+        }
+        if read.borrowed.is_none() {
+            read.borrowed = lists.keep(&read.read.ec);
+        }
+        let side = match sides {
+            Sides::Forward => FORWARD,
+            Sides::Reverse => REVERSE,
+            // Mapped again when it comes back.
+            Sides::Parts(_) => return,
+        };
+        if let Some(answer) = read.borrowed.and_then(Self::encode) {
+            self.reads.put(key, answer | side);
+        }
     }
 
     #[inline]
