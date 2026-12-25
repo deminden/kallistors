@@ -243,6 +243,7 @@ mod tests {
             pairs: None,
             reuse: None,
             pending: None,
+            later: Default::default(),
         };
         expected.intersect_original(b);
         let wanted = expected.to_vec();
@@ -255,6 +256,7 @@ mod tests {
                 pairs: Some(cache),
                 reuse: None,
                 pending: None,
+                later: Default::default(),
             };
             actual.intersect(b);
             assert_eq!(&*actual, wanted.as_slice());

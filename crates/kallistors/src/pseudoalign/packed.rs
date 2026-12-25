@@ -133,6 +133,49 @@ pub(super) fn intersect_in_place(a: &mut Vec<u32>, b: &[u32]) {
     a.truncate(written);
 }
 
+/// Lists to intersect a read's transcripts with, once all are known.
+///
+/// A read from a repeat can meet dozens of unitigs with a thousand transcripts
+/// each. Intersected in the order of the read, the result stays long until a
+/// short list comes. The order does not change the result, so the shortest
+/// lists go first.
+#[derive(Default)]
+pub(super) struct Later<'index>(Vec<&'index [u32]>);
+
+impl<'index> Later<'index> {
+    /// Lists that may wait before they are intersected.
+    const MOST: usize = 64;
+
+    /// Let a packed `list` wait. Returns whether it is time for `apply`.
+    #[inline]
+    pub(super) fn push(&mut self, list: &'index [u32]) -> bool {
+        debug_assert!(is_packed(list));
+        if !self.0.last().is_some_and(|last| std::ptr::eq(*last, list)) {
+            self.0.push(list);
+        }
+        self.0.len() >= Self::MOST
+    }
+
+    #[inline]
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Intersect the packed list `current` with all lists that wait.
+    #[inline(never)]
+    pub(super) fn apply(&mut self, current: &mut Vec<u32>) {
+        self.0
+            .sort_unstable_by_key(|list| (list.len(), list.as_ptr()));
+        self.0.dedup_by(|a, b| std::ptr::eq(*a, *b));
+        for list in self.0.drain(..) {
+            if current.is_empty() {
+                break;
+            }
+            intersect_in_place(current, list);
+        }
+    }
+}
+
 /// The transcripts of a packed list, as `lanes` for `filter`: those whose
 /// place in the list is in `keep`. It is asked for groups in ascending order.
 pub(super) fn places<'a>(
@@ -203,6 +246,48 @@ pub(super) fn filter<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lists_that_wait_give_the_intersection_of_all() {
+        let mut state = 11u64;
+        let mut next = |n: u64| {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (state >> 33) % n
+        };
+        let (mut empty, mut kept) = (0, 0);
+        for round in 0..300 {
+            let lists: Vec<Vec<u32>> = (0..1 + next(90))
+                .map(|_| {
+                    let dense = if round % 5 == 0 { 50 } else { 90 } + next(10);
+                    (0..2000).filter(|_| next(100) < dense).collect()
+                })
+                .collect();
+            let packed: Vec<Vec<u32>> = lists
+                .iter()
+                .map(|list| {
+                    let mut out = Vec::new();
+                    pack(list, &mut out);
+                    out
+                })
+                .collect();
+            let mut expected = lists[0].clone();
+            let mut current = packed[0].clone();
+            let mut later = Later::default();
+            for _ in 0..2 * lists.len() + round % 7 {
+                let at = next(lists.len() as u64) as usize;
+                expected.retain(|t| lists[at].binary_search(t).is_ok());
+                if later.push(&packed[at]) {
+                    later.apply(&mut current);
+                    assert!(later.is_empty());
+                }
+            }
+            later.apply(&mut current);
+            assert_eq!(transcripts(&current), expected);
+            empty += usize::from(expected.is_empty());
+            kept += expected.len();
+        }
+        assert!(empty > 0 && kept > 0);
+    }
 
     #[test]
     fn packed_lists_behave_like_plain_ones() {

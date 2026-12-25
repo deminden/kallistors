@@ -476,6 +476,47 @@ pub(super) fn minhash_primary_for_kmer(seq: &[u8], g: usize) -> Option<(u64, Min
     best_minimizers(seq, g, bounds)
 }
 
+/// `minhash_next_after_hash` for a packed k-mer.
+pub(super) fn minhash_next_for_encoded(
+    k: usize,
+    g: usize,
+    forward: u64,
+    reverse: u64,
+    after: u64,
+) -> Option<(u64, ([u8; 8], usize))> {
+    let bounds = bifrost_neighbor_bounds(k, g)?;
+    let mask = u64::MAX >> (64 - 2 * g);
+    let words = |pos: usize| {
+        (
+            (forward >> (2 * (k - g - pos))) & mask,
+            (reverse >> (2 * pos)) & mask,
+        )
+    };
+    let (f, r) = words(bounds.start);
+    let mut rolling = RepHashWindow::from_encoded(f, r, g);
+    let mut best: Option<(u64, u64, usize)> = None;
+    for pos in bounds {
+        if pos > bounds.start {
+            rolling = rolling.advance_encoded(
+                ((forward >> (2 * (k - pos))) & 3) as usize,
+                ((forward >> (2 * (k - pos - g))) & 3) as usize,
+                g,
+            );
+        }
+        let hash = rolling.finish();
+        if hash <= after || best.is_some_and(|(least, ..)| hash > least) {
+            continue;
+        }
+        let (f, r) = words(pos);
+        let word = f.min(r) << (64 - 2 * g);
+        // The first of the smallest words that share the hash.
+        if best.is_none_or(|(least, other, _)| (hash, word) < (least, other)) {
+            best = Some((hash, word, pos));
+        }
+    }
+    best.map(|(hash, word, pos)| (hash, (word.to_le_bytes(), pos)))
+}
+
 pub(super) fn minhash_next_after_hash(
     seq: &[u8],
     g: usize,
@@ -714,6 +755,32 @@ fn rep_hash(seq: &[u8]) -> Option<u64> {
 #[cfg(test)]
 mod encoded_tests {
     use super::*;
+
+    #[test]
+    fn next_minimizers_of_packed_kmers_equal_those_of_text() {
+        let mut state = 7u64;
+        let mut found = 0;
+        for round in 0..4000 {
+            // Few different bases give equal hashes at several places.
+            let bases = if round % 2 == 0 { 4 } else { 2 };
+            let kmer: Vec<u8> = (0..31)
+                .map(|_| {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    b"ACGT"[(state >> 33) as usize % bases]
+                })
+                .collect();
+            let (forward, reverse) = crate::dna::encode_kmer_pair(&kmer).unwrap();
+            let (mut hash, _) = minhash_primary_for_kmer(&kmer, 23).unwrap();
+            loop {
+                let next = minhash_next_for_encoded(31, 23, forward, reverse, hash);
+                assert_eq!(next, minhash_next_after_hash(&kmer, 23, hash));
+                let Some((later, _)) = next else { break };
+                hash = later;
+                found += 1;
+            }
+        }
+        assert!(found > 4000);
+    }
 
     #[test]
     fn common_window_specialization_keeps_every_homopolymer_tie() {

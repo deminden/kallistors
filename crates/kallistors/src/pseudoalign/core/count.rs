@@ -12,6 +12,8 @@ pub(super) struct FinalHitFold<'index> {
     pub(super) rejected: bool,
     found_nonempty: bool,
     last: Option<(usize, usize)>,
+    /// Lists to intersect `owned` with in `settle`.
+    later: super::super::packed::Later<'index>,
 }
 
 impl<'index> FinalHitFold<'index> {
@@ -27,6 +29,16 @@ impl<'index> FinalHitFold<'index> {
             list,
             rejected: false,
             last,
+            later: Default::default(),
+        }
+    }
+
+    /// Intersect with the lists that wait. Only then is `rejected` final.
+    #[inline]
+    pub(super) fn settle(&mut self) {
+        if !self.later.is_empty() {
+            self.later.apply(&mut self.owned);
+            self.rejected = self.owned.is_empty();
         }
     }
 
@@ -60,6 +72,13 @@ impl<'index> FinalHitFold<'index> {
             (Some(list), None) => {
                 super::super::ec::intersect_sorted(list, ec, &mut self.owned);
                 self.list = None;
+            }
+            (None, Some(_)) if super::super::packed::is_packed(ec) => {
+                self.last = Some(key);
+                if self.later.push(ec) {
+                    self.settle();
+                }
+                return;
             }
             (None, _) => super::super::ec::intersect_sorted_in_place(&mut self.owned, ec),
         }

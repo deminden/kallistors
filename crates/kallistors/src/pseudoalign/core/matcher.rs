@@ -565,6 +565,17 @@ pub(crate) fn match_kmer_direct(
     None
 }
 
+/// The node of an abundant k-mer.
+#[inline]
+pub(crate) fn special_unitig_for_codes(
+    index: &BifrostIndex,
+    forward: u64,
+    reverse: u64,
+) -> Option<usize> {
+    let map = index.h_kmer_map.as_ref()?;
+    map.get(&forward.min(reverse)).copied()
+}
+
 pub(crate) fn special_unitig_for_kmer(index: &BifrostIndex, kmer: &[u8]) -> Option<usize> {
     let map = index.h_kmer_map.as_ref()?;
     let (fwd, rev) = encode_kmer_pair(kmer)?;

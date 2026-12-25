@@ -157,6 +157,8 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
     let mut counted = FinalHitFold::default();
     // The folds share an exact prefix until a recorded constraint was omitted
     // from the online stream. Materialize that prefix only on divergence.
+    // From then on the final fold has all lists of the online one, which is no
+    // longer needed: whenever that were empty, the final one is too.
     let mut counted_diverged = false;
     // Ordinary reads only need to know whether an on-list exists. Counting every
     // transcript here would rescan the whole reference for every read.
@@ -170,6 +172,7 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
         pairs: scratch.pairs.as_deref_mut(),
         reuse: scratch.reuse.as_mut(),
         pending: None,
+        later: Default::default(),
     };
     let mut has_online_intersection = false;
     let mut last_online_block = None;
@@ -397,7 +400,11 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
                 });
             }
         }
-        if accept_for_stream && !ec.is_empty() && last_online_block != Some((uid, block_idx)) {
+        if accept_for_stream
+            && !counted_diverged
+            && !ec.is_empty()
+            && last_online_block != Some((uid, block_idx))
+        {
             if has_online_intersection {
                 if COUNT_ONLY {
                     online_intersection.intersect_later(ec);
@@ -647,7 +654,8 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
                                             reason: "middle_confirms_jump",
                                         });
                                     }
-                                    if !mid_ec.is_empty()
+                                    if !counted_diverged
+                                        && !mid_ec.is_empty()
                                         && last_online_block != Some((uid3, block_idx3))
                                     {
                                         if has_online_intersection {
@@ -853,6 +861,7 @@ fn ec_for_read_bifrost_fast_with_cache_cached<
     let mut found_nonempty = false;
     if COUNT_ONLY {
         online_intersection.settle();
+        counted.settle();
         if counted.rejected || (has_online_intersection && online_intersection.is_empty()) {
             return rejected(best_match, first_hit, hits);
         }

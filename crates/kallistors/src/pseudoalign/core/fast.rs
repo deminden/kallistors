@@ -44,6 +44,8 @@ struct OnlineIntersection<'index, 'scratch> {
     reuse: Option<&'scratch mut Reuse>,
     /// List to intersect with once its answer in `reuse` has arrived.
     pending: Option<(seen::ReadKey, &'index [u32])>,
+    /// Lists to intersect `owned` with in `settle`.
+    later: super::super::packed::Later<'index>,
 }
 impl std::ops::Deref for OnlineIntersection<'_, '_> {
     type Target = [u32];
@@ -59,7 +61,7 @@ impl<'index> OnlineIntersection<'index, '_> {
     /// that turns out empty rejects the read whenever that is seen.
     #[inline(always)]
     fn intersect_later(&mut self, ec: &'index [u32]) {
-        self.settle();
+        self.settle_pending();
         match (&self.reuse, self.initial) {
             (Some(reuse), Some(initial)) if !initial.is_empty() => {
                 if !std::ptr::eq(initial, ec) {
@@ -67,11 +69,23 @@ impl<'index> OnlineIntersection<'index, '_> {
                 }
             }
             (_, Some([])) => {}
+            (Some(_), None) if super::super::packed::is_packed(ec) => {
+                if self.later.push(ec) {
+                    self.later.apply(self.owned);
+                }
+            }
             _ => self.intersect(ec),
         }
     }
     #[inline(always)]
     fn settle(&mut self) {
+        self.settle_pending();
+        if !self.later.is_empty() {
+            self.later.apply(self.owned);
+        }
+    }
+    #[inline(always)]
+    fn settle_pending(&mut self) {
         if let Some((key, ec)) = self.pending.take()
             && let (Some(reuse), Some(initial)) = (&mut self.reuse, self.initial)
         {
@@ -186,8 +200,8 @@ fn with_scanner<T>(scan: impl FnOnce(&mut MphfLookupCache, &mut FastScannerScrat
 }
 
 /// As `with_scanner`, with the pairs of `pairs` in place for a batch of reads.
-/// `scan` also gets the known answers, if reads may be answered by them, and
-/// whether looking ahead in the batch pays.
+/// `scan` also gets the known answers, if reads may be answered by them (`reuse`),
+/// and whether looking ahead in the batch pays.
 #[inline(always)]
 fn with_batch_scanner<'index>(
     index: &'index BifrostIndex,
@@ -204,15 +218,17 @@ fn with_batch_scanner<'index>(
                 &super::runtime::DISABLE_MATCH_CACHE,
                 "KALLISTORS_DISABLE_MATCH_CACHE",
             );
-        if reuse && ahead {
+        // Earlier intersections serve all reads.
+        if ahead {
             std::mem::swap(pairs.reuse(), &mut scratch.reuse);
         }
         let table = scratch
             .reuse
             .as_ref()
+            .filter(|_| reuse)
             .map(|reuse| std::sync::Arc::clone(&reuse.table));
         scan(cache, scratch, table.as_deref(), ahead);
-        if reuse && ahead {
+        if ahead {
             std::mem::swap(pairs.reuse(), &mut scratch.reuse);
         }
         if pair_scope_entered {
@@ -429,7 +445,9 @@ fn paired_counting_batch_with_cache<'index, const PLACEMENT: bool>(
                     Some(mode) => read.filter_strand(index, mode, mate == 0),
                     None => read,
                 });
-                if let Some(reuse) = &mut scratch.reuse {
+                if table.is_some()
+                    && let Some(reuse) = &mut scratch.reuse
+                {
                     let (ec, permanent, rejected) = match &read {
                         Some(read) => (read.ec(), read.borrowed, read.read.hard_reject_pair),
                         None => (&[][..], None, false),
@@ -450,7 +468,7 @@ fn paired_counting_batch_with_cache<'index, const PLACEMENT: bool>(
                 continue;
             }
             let b = answer(1);
-            count(a, b, scratch.reuse.as_mut());
+            count(a, b, scratch.reuse.as_mut().filter(|_| table.is_some()));
         }
     });
 }
@@ -493,6 +511,7 @@ mod borrowed_prefix_tests {
             owned: &mut scratch,
             pairs: None,
             reuse: None,
+            later: Default::default(),
             pending: None,
         };
         online.initialize(&original);
@@ -542,6 +561,7 @@ mod borrowed_prefix_tests {
                     owned: &mut scratch,
                     pairs: None,
                     reuse: None,
+                    later: Default::default(),
                     pending: None,
                 };
                 intersection.intersect(right);

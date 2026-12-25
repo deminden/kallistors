@@ -1,4 +1,8 @@
 //! Exact encoded Bifrost rescue for ordinary uppercase 31/23 probes.
+//!
+//! Looks for a k-mer by its smallest minimizer, and by the next one as long as
+//! a minimizer is too crowded to list all its positions. `match_kmer_at_pos`
+//! does the same on text and serves other k-mers.
 use super::*;
 
 #[allow(clippy::too_many_arguments)]
@@ -43,95 +47,62 @@ pub(super) fn match_bifrost_rescue<const CACHED: bool>(
         return legacy(cache);
     }
     let reversed = reverse < forward;
-    let (_, candidates) = super::super::super::minimizers::minhash_primary_for_encoded(
+    let (mut hash, mut candidates) = super::super::super::minimizers::minhash_primary_for_encoded(
         kmer.len(),
         index.g,
         forward.min(reverse),
         forward.max(reverse),
     )?;
-    for (key, position) in candidates {
-        let Some((bucket, fingerprint)) = minimizer_bucket_with_fingerprint(index, cache, &key)
-        else {
-            continue;
-        };
-        if !matching::bucket_may_match(index, cache, fingerprint, &key, forward, reverse) {
-            continue;
-        }
-        let (positions, overcrowded) = index.minz_positions.get_with_overcrowded(bucket);
-        // Do not traverse a difficult bucket twice before delegating its ordered
-        // next-minimum search. Packed descriptors expose this flag directly.
-        if overcrowded {
-            return legacy(cache);
-        }
-        if CACHED && positions.is_empty() {
-            continue;
-        }
-        if CACHED && let Some(entries) = index.large_candidates_for(positions) {
-            let (min_forward, min_reverse) = if reversed {
-                (diff.saturating_sub(position), position)
-            } else {
-                (position, diff.saturating_sub(position))
+    let mut abundant = None;
+    loop {
+        // Whether a crowded minimizer sends the search on to the next one.
+        let mut next = false;
+        for (key, position) in std::mem::take(&mut candidates) {
+            let Some((bucket, fingerprint)) = minimizer_bucket_with_fingerprint(index, cache, &key)
+            else {
+                continue;
             };
-            if let Some(found) = matching::match_cached_candidates(
-                index,
-                entries,
-                positions,
-                diff,
-                min_forward,
-                min_reverse,
-                forward,
-                reverse,
-                allow_forward,
-                allow_reverse,
-                relaxed,
-            )
-            .ok()?
-            {
-                return Some(found);
+            if !matching::bucket_may_match(index, cache, fingerprint, &key, forward, reverse) {
+                continue;
             }
-            continue;
-        }
-        for &value in positions {
-            if (value >> 32) as u32 == u32::MAX {
-                // Marker handling includes ordered next-minimum rescues and raw
-                // special-node lookup. Keep the established oracle for it.
-                return legacy(cache);
-            }
-            let (uid, relative, km) = crate::index::bifrost::decode_pos_id(value);
-            let uid = uid as usize;
-            if km {
-                if index
-                    .encoded_unitigs
-                    .km_bases
-                    .encode_kmer_at(uid, 0, index.k)
-                    != Some(forward.min(reverse))
-                    || (position != relative as usize && position + relative as usize != diff)
-                    || (reversed && !allow_reverse)
-                    || (!reversed && !allow_forward)
-                {
-                    continue;
-                }
-                let unitig_id = index.unitig_count() + uid;
-                let block_idx = block_index_for_position_fast(index, unitig_id, 0)?;
-                return Some(FastKmerMatch {
-                    unitig_id,
-                    start: 0,
-                    block_idx,
-                    used_revcomp: reversed,
-                    forward_strand: !reversed,
-                    matched_relaxed: false,
+            let (positions, overcrowded) = index.minz_positions.get_with_overcrowded(bucket);
+            if index.minz_positions.get_with_special(bucket).1 {
+                // An abundant k-mer is nowhere else in the graph, so the ordered
+                // search ends at this marker with the k-mer's own node.
+                let node = *abundant.get_or_insert_with(|| {
+                    super::super::matcher::special_unitig_for_codes(index, forward, reverse)
                 });
+                if let Some(unitig_id) = node
+                    && if reversed {
+                        allow_reverse
+                    } else {
+                        allow_forward
+                    }
+                {
+                    return Some(FastKmerMatch {
+                        unitig_id,
+                        start: 0,
+                        block_idx: block_index_for_position_fast(index, unitig_id, 0)?,
+                        used_revcomp: reversed,
+                        forward_strand: !reversed,
+                        matched_relaxed: false,
+                    });
+                }
+                next |= overcrowded;
             }
-            let (min_forward, min_reverse) = if reversed {
-                (diff.saturating_sub(position), position)
-            } else {
-                (position, diff.saturating_sub(position))
-            };
-            if let Some((start, used_revcomp, matched_relaxed, forward_strand)) =
-                match_unitig_candidate_encoded_typed::<CACHED>(
+            if CACHED && positions.is_empty() {
+                continue;
+            }
+            if CACHED && let Some(entries) = index.large_candidates_for(positions) {
+                let (min_forward, min_reverse) = if reversed {
+                    (diff.saturating_sub(position), position)
+                } else {
+                    (position, diff.saturating_sub(position))
+                };
+                if let Some(found) = matching::match_cached_candidates(
                     index,
-                    uid,
-                    relative as usize,
+                    entries,
+                    positions,
                     diff,
                     min_forward,
                     min_reverse,
@@ -141,20 +112,88 @@ pub(super) fn match_bifrost_rescue<const CACHED: bool>(
                     allow_reverse,
                     relaxed,
                 )
-            {
-                let block_idx = block_index_for_position_fast(index, uid, start)?;
-                return Some(FastKmerMatch {
-                    unitig_id: uid,
-                    start,
-                    block_idx,
-                    used_revcomp,
-                    forward_strand,
-                    matched_relaxed,
-                });
+                .ok()?
+                {
+                    return Some(found);
+                }
+                continue;
+            }
+            index.prefetch_candidates(positions, false);
+            index.prefetch_candidates(positions, true);
+            for &value in positions {
+                if (value >> 32) as u32 == u32::MAX {
+                    continue;
+                }
+                let (uid, relative, km) = crate::index::bifrost::decode_pos_id(value);
+                let uid = uid as usize;
+                if km {
+                    if index
+                        .encoded_unitigs
+                        .km_bases
+                        .encode_kmer_at(uid, 0, index.k)
+                        != Some(forward.min(reverse))
+                        || (position != relative as usize && position + relative as usize != diff)
+                        || (reversed && !allow_reverse)
+                        || (!reversed && !allow_forward)
+                    {
+                        continue;
+                    }
+                    let unitig_id = index.unitig_count() + uid;
+                    let block_idx = block_index_for_position_fast(index, unitig_id, 0)?;
+                    return Some(FastKmerMatch {
+                        unitig_id,
+                        start: 0,
+                        block_idx,
+                        used_revcomp: reversed,
+                        forward_strand: !reversed,
+                        matched_relaxed: false,
+                    });
+                }
+                let (min_forward, min_reverse) = if reversed {
+                    (diff.saturating_sub(position), position)
+                } else {
+                    (position, diff.saturating_sub(position))
+                };
+                if let Some((start, used_revcomp, matched_relaxed, forward_strand)) =
+                    match_unitig_candidate_encoded_typed::<CACHED>(
+                        index,
+                        uid,
+                        relative as usize,
+                        diff,
+                        min_forward,
+                        min_reverse,
+                        forward,
+                        reverse,
+                        allow_forward,
+                        allow_reverse,
+                        relaxed,
+                    )
+                {
+                    let block_idx = block_index_for_position_fast(index, uid, start)?;
+                    return Some(FastKmerMatch {
+                        unitig_id: uid,
+                        start,
+                        block_idx,
+                        used_revcomp,
+                        forward_strand,
+                        matched_relaxed,
+                    });
+                }
             }
         }
+        if !next {
+            return None;
+        }
+        let (later, candidate) = super::super::super::minimizers::minhash_next_for_encoded(
+            kmer.len(),
+            index.g,
+            forward.min(reverse),
+            forward.max(reverse),
+            hash,
+        )?;
+        hash = later;
+        candidates.push(candidate);
     }
-    None
 }
 
 // Jump and middle probes call this only after an exact primary-only miss.
