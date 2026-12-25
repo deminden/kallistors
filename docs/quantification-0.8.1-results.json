@@ -1,0 +1,605 @@
+{
+ "version": "0.8.1",
+ "machine": "Apple M5, macOS, native release build",
+ "date": "2026-12-25",
+ "protocol": "one warm-up and three measured runs; runs with a busy machine were repeated",
+ "names": "library-mode-threads; index rows use 8 threads; pbmc is bus followed by bustools sort, correct, sort, count",
+ "kallistors_0_8_1": {
+  "index-nascent-notables": [
+   {
+    "wall_seconds": 98.06,
+    "cpu_seconds": 590.64,
+    "peak_rss_gib": 18.598
+   },
+   {
+    "wall_seconds": 99.33,
+    "cpu_seconds": 591.78,
+    "peak_rss_gib": 18.785
+   },
+   {
+    "wall_seconds": 98.3,
+    "cpu_seconds": 588.08,
+    "peak_rss_gib": 18.791
+   }
+  ],
+  "index-nascent": [
+   {
+    "wall_seconds": 125.95,
+    "cpu_seconds": 659.52,
+    "peak_rss_gib": 18.962
+   },
+   {
+    "wall_seconds": 125.31,
+    "cpu_seconds": 663.57,
+    "peak_rss_gib": 18.799
+   },
+   {
+    "wall_seconds": 120.76,
+    "cpu_seconds": 654.7,
+    "peak_rss_gib": 18.743
+   }
+  ],
+  "muscle-PE-t8": [
+   {
+    "wall_seconds": 1.94,
+    "cpu_seconds": 16.69,
+    "peak_rss_gib": 1.718
+   },
+   {
+    "wall_seconds": 1.94,
+    "cpu_seconds": 16.74,
+    "peak_rss_gib": 1.729
+   },
+   {
+    "wall_seconds": 1.92,
+    "cpu_seconds": 16.75,
+    "peak_rss_gib": 1.713
+   }
+  ],
+  "muscle-SE-t8": [
+   {
+    "wall_seconds": 1.29,
+    "cpu_seconds": 10.37,
+    "peak_rss_gib": 1.859
+   },
+   {
+    "wall_seconds": 1.29,
+    "cpu_seconds": 10.4,
+    "peak_rss_gib": 1.75
+   },
+   {
+    "wall_seconds": 1.27,
+    "cpu_seconds": 10.37,
+    "peak_rss_gib": 1.729
+   }
+  ],
+  "airway-PE-t8": [
+   {
+    "wall_seconds": 5.78,
+    "cpu_seconds": 51.63,
+    "peak_rss_gib": 1.922
+   },
+   {
+    "wall_seconds": 5.82,
+    "cpu_seconds": 51.83,
+    "peak_rss_gib": 1.914
+   },
+   {
+    "wall_seconds": 5.87,
+    "cpu_seconds": 52.25,
+    "peak_rss_gib": 1.918
+   }
+  ],
+  "airway-SE-t8": [
+   {
+    "wall_seconds": 4.0,
+    "cpu_seconds": 34.37,
+    "peak_rss_gib": 1.994
+   },
+   {
+    "wall_seconds": 3.97,
+    "cpu_seconds": 34.19,
+    "peak_rss_gib": 1.983
+   },
+   {
+    "wall_seconds": 4.09,
+    "cpu_seconds": 34.09,
+    "peak_rss_gib": 2.005
+   }
+  ],
+  "fibroblast-PE-t8": [
+   {
+    "wall_seconds": 8.49,
+    "cpu_seconds": 78.22,
+    "peak_rss_gib": 1.943
+   },
+   {
+    "wall_seconds": 8.53,
+    "cpu_seconds": 78.23,
+    "peak_rss_gib": 1.913
+   },
+   {
+    "wall_seconds": 8.53,
+    "cpu_seconds": 78.61,
+    "peak_rss_gib": 1.944
+   }
+  ],
+  "fibroblast-SE-t8": [
+   {
+    "wall_seconds": 5.05,
+    "cpu_seconds": 44.92,
+    "peak_rss_gib": 2.015
+   },
+   {
+    "wall_seconds": 5.03,
+    "cpu_seconds": 44.99,
+    "peak_rss_gib": 1.99
+   },
+   {
+    "wall_seconds": 5.08,
+    "cpu_seconds": 44.89,
+    "peak_rss_gib": 1.998
+   }
+  ],
+  "nascent-PE-t8": [
+   {
+    "wall_seconds": 9.34,
+    "cpu_seconds": 77.43,
+    "peak_rss_gib": 8.884
+   },
+   {
+    "wall_seconds": 9.35,
+    "cpu_seconds": 77.64,
+    "peak_rss_gib": 8.858
+   },
+   {
+    "wall_seconds": 9.3,
+    "cpu_seconds": 77.43,
+    "peak_rss_gib": 8.857
+   }
+  ],
+  "nascent-SE-t8": [
+   {
+    "wall_seconds": 6.42,
+    "cpu_seconds": 51.38,
+    "peak_rss_gib": 9.705
+   },
+   {
+    "wall_seconds": 6.43,
+    "cpu_seconds": 51.45,
+    "peak_rss_gib": 9.701
+   },
+   {
+    "wall_seconds": 6.45,
+    "cpu_seconds": 51.54,
+    "peak_rss_gib": 9.697
+   }
+  ],
+  "pbmc-t8": [
+   {
+    "wall_seconds": 29.7,
+    "cpu_seconds": 199.48,
+    "peak_rss_gib": 2.033,
+    "step_seconds": [
+     22.03,
+     1.45,
+     3.66,
+     0.5,
+     2.06
+    ]
+   },
+   {
+    "wall_seconds": 29.73,
+    "cpu_seconds": 200.44,
+    "peak_rss_gib": 2.033,
+    "step_seconds": [
+     22.12,
+     1.44,
+     3.62,
+     0.48,
+     2.07
+    ]
+   },
+   {
+    "wall_seconds": 30.73,
+    "cpu_seconds": 201.36,
+    "peak_rss_gib": 2.033,
+    "step_seconds": [
+     23.16,
+     1.41,
+     3.62,
+     0.48,
+     2.06
+    ]
+   }
+  ],
+  "muscle-PE-t1": [
+   {
+    "wall_seconds": 22.03,
+    "cpu_seconds": 22.04,
+    "peak_rss_gib": 1.31
+   },
+   {
+    "wall_seconds": 21.86,
+    "cpu_seconds": 21.87,
+    "peak_rss_gib": 1.309
+   },
+   {
+    "wall_seconds": 21.82,
+    "cpu_seconds": 21.82,
+    "peak_rss_gib": 1.31
+   }
+  ],
+  "muscle-SE-t1": [
+   {
+    "wall_seconds": 12.1,
+    "cpu_seconds": 12.11,
+    "peak_rss_gib": 1.511
+   },
+   {
+    "wall_seconds": 12.02,
+    "cpu_seconds": 12.03,
+    "peak_rss_gib": 1.511
+   },
+   {
+    "wall_seconds": 12.03,
+    "cpu_seconds": 12.04,
+    "peak_rss_gib": 1.511
+   }
+  ],
+  "airway-PE-t1": [
+   {
+    "wall_seconds": 71.29,
+    "cpu_seconds": 71.27,
+    "peak_rss_gib": 1.358
+   },
+   {
+    "wall_seconds": 70.53,
+    "cpu_seconds": 70.52,
+    "peak_rss_gib": 1.358
+   },
+   {
+    "wall_seconds": 70.49,
+    "cpu_seconds": 70.47,
+    "peak_rss_gib": 1.358
+   }
+  ],
+  "airway-SE-t1": [
+   {
+    "wall_seconds": 41.31,
+    "cpu_seconds": 41.31,
+    "peak_rss_gib": 1.538
+   },
+   {
+    "wall_seconds": 41.45,
+    "cpu_seconds": 41.44,
+    "peak_rss_gib": 1.538
+   },
+   {
+    "wall_seconds": 41.52,
+    "cpu_seconds": 41.52,
+    "peak_rss_gib": 1.538
+   }
+  ],
+  "fibroblast-PE-t1": [
+   {
+    "wall_seconds": 139.46,
+    "cpu_seconds": 139.41,
+    "peak_rss_gib": 1.376
+   },
+   {
+    "wall_seconds": 139.74,
+    "cpu_seconds": 139.69,
+    "peak_rss_gib": 1.376
+   },
+   {
+    "wall_seconds": 140.45,
+    "cpu_seconds": 140.4,
+    "peak_rss_gib": 1.376
+   }
+  ],
+  "fibroblast-SE-t1": [
+   {
+    "wall_seconds": 76.18,
+    "cpu_seconds": 76.17,
+    "peak_rss_gib": 1.545
+   },
+   {
+    "wall_seconds": 75.96,
+    "cpu_seconds": 75.93,
+    "peak_rss_gib": 1.554
+   },
+   {
+    "wall_seconds": 75.96,
+    "cpu_seconds": 75.94,
+    "peak_rss_gib": 1.554
+   }
+  ],
+  "nascent-PE-t1": [
+   {
+    "wall_seconds": 112.89,
+    "cpu_seconds": 112.91,
+    "peak_rss_gib": 8.216
+   },
+   {
+    "wall_seconds": 112.85,
+    "cpu_seconds": 112.89,
+    "peak_rss_gib": 8.172
+   },
+   {
+    "wall_seconds": 112.7,
+    "cpu_seconds": 112.73,
+    "peak_rss_gib": 8.109
+   }
+  ],
+  "nascent-SE-t1": [
+   {
+    "wall_seconds": 69.29,
+    "cpu_seconds": 69.31,
+    "peak_rss_gib": 8.665
+   },
+   {
+    "wall_seconds": 69.48,
+    "cpu_seconds": 69.48,
+    "peak_rss_gib": 8.686
+   },
+   {
+    "wall_seconds": 69.45,
+    "cpu_seconds": 69.7,
+    "peak_rss_gib": 8.792
+   }
+  ],
+  "pbmc-t1": [
+   {
+    "wall_seconds": 142.68,
+    "cpu_seconds": 142.52,
+    "peak_rss_gib": 2.033,
+    "step_seconds": [
+     131.84,
+     4.16,
+     3.58,
+     1.05,
+     2.05
+    ]
+   },
+   {
+    "wall_seconds": 142.46,
+    "cpu_seconds": 142.32,
+    "peak_rss_gib": 2.033,
+    "step_seconds": [
+     131.65,
+     4.24,
+     3.57,
+     0.95,
+     2.05
+    ]
+   },
+   {
+    "wall_seconds": 142.22,
+    "cpu_seconds": 142.08,
+    "peak_rss_gib": 2.033,
+    "step_seconds": [
+     131.52,
+     4.09,
+     3.59,
+     0.96,
+     2.06
+    ]
+   }
+  ],
+  "index-gencode-notables": [
+   {
+    "wall_seconds": 10.93,
+    "cpu_seconds": 68.1,
+    "peak_rss_gib": 5.339
+   },
+   {
+    "wall_seconds": 10.98,
+    "cpu_seconds": 68.08,
+    "peak_rss_gib": 4.884
+   },
+   {
+    "wall_seconds": 11.0,
+    "cpu_seconds": 68.29,
+    "peak_rss_gib": 5.22
+   }
+  ],
+  "index-gencode": [
+   {
+    "wall_seconds": 12.72,
+    "cpu_seconds": 77.3,
+    "peak_rss_gib": 5.133
+   },
+   {
+    "wall_seconds": 12.65,
+    "cpu_seconds": 77.29,
+    "peak_rss_gib": 4.89
+   },
+   {
+    "wall_seconds": 12.83,
+    "cpu_seconds": 77.3,
+    "peak_rss_gib": 4.973
+   }
+  ]
+ },
+ "index_and_tables_bytes": {
+  "index-nascent-notables": [
+   6382337442,
+   0
+  ],
+  "index-nascent": [
+   6382337442,
+   8953718524
+  ],
+  "index-gencode-notables": [
+   1318935561,
+   0
+  ],
+  "index-gencode": [
+   1318935561,
+   1222649332
+  ]
+ },
+ "reference_ladder": {
+  "machine": "a Xeon Gold 6252",
+  "protocol": "8 threads, shared node, better of two runs",
+  "columns": "seconds with 0.8.0, seconds with 0.8.1, peak GiB with 0.8.0, peak GiB with 0.8.1",
+  "rows": [
+   {
+    "name": "Mature only",
+    "index_gb": 0.37,
+    "tables_gb": 0.66,
+    "q": {
+     "ttseq PE": [
+      8.44,
+      8.43,
+      1.87,
+      1.86
+     ],
+     "ttseq SE": [
+      5.18,
+      5.2,
+      1.87,
+      1.87
+     ],
+     "airway PE": [
+      9.68,
+      9.59,
+      1.87,
+      1.87
+     ],
+     "airway SE": [
+      6.24,
+      6.14,
+      1.87,
+      1.87
+     ]
+    }
+   },
+   {
+    "name": "+ 10% of nascent",
+    "index_gb": 0.88,
+    "tables_gb": 1.49,
+    "q": {
+     "ttseq PE": [
+      19.82,
+      10.07,
+      4.16,
+      2.1
+     ],
+     "ttseq SE": [
+      16.36,
+      6.52,
+      4.35,
+      2.21
+     ],
+     "airway PE": [
+      20.54,
+      10.49,
+      4.14,
+      2.18
+     ],
+     "airway SE": [
+      17.36,
+      6.81,
+      4.39,
+      2.25
+     ]
+    }
+   },
+   {
+    "name": "+ 30%",
+    "index_gb": 2.04,
+    "tables_gb": 3.2,
+    "q": {
+     "ttseq PE": [
+      49.52,
+      12.25,
+      2.95,
+      3.5
+     ],
+     "ttseq SE": [
+      36.92,
+      8.11,
+      3.55,
+      3.76
+     ],
+     "airway PE": [
+      33.35,
+      11.67,
+      3.08,
+      3.61
+     ],
+     "airway SE": [
+      26.77,
+      7.8,
+      3.6,
+      3.84
+     ]
+    }
+   },
+   {
+    "name": "+ 60%",
+    "index_gb": 3.89,
+    "tables_gb": 5.74,
+    "q": {
+     "ttseq PE": [
+      60.7,
+      15.89,
+      5.29,
+      5.61
+     ],
+     "ttseq SE": [
+      48.92,
+      10.53,
+      6.38,
+      6.11
+     ],
+     "airway PE": [
+      47.9,
+      13.25,
+      5.29,
+      5.72
+     ],
+     "airway SE": [
+      41.42,
+      9.28,
+      6.37,
+      6.17
+     ]
+    }
+   },
+   {
+    "name": "+ all nascent",
+    "index_gb": 6.38,
+    "tables_gb": 8.95,
+    "q": {
+     "ttseq PE": [
+      64.15,
+      19.03,
+      7.95,
+      8.52
+     ],
+     "ttseq SE": [
+      52.32,
+      12.5,
+      9.87,
+      9.31
+     ],
+     "airway PE": [
+      55.27,
+      15.57,
+      7.94,
+      8.63
+     ],
+     "airway SE": [
+      48.93,
+      11.68,
+      9.88,
+      9.41
+     ]
+    }
+   }
+  ]
+ }
+}

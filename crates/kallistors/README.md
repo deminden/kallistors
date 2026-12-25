@@ -5,17 +5,17 @@ A high-performance Rust implementation of kallisto-style pseudoalignment and RNA
 Build kallisto v13-compatible indexes, quantify paired-end or single-end reads, and generate
 single-cell BUS output. Use kallistors as a command-line tool or a Rust library.
 
-Full quantification with eight threads is **19–25× faster** on paired-end and **35–55× faster** on
-single-end GENCODE datasets than original kallisto 0.52.0, and **3.3–4.2× faster** on
-mature-plus-nascent RNA.
+Full quantification with eight threads is **21–29× faster** on paired-end and **38–56× faster** on
+single-end GENCODE datasets than original kallisto 0.52.0, and **10.4–14.9× faster** on
+mature-plus-nascent RNA. The commands are the same for both references.
 
 ## Performance
 
 Native release builds on the same Apple Silicon machine, eight requested threads, one warmup and the
 median of three measured runs. **Speedup = comparator wall time / kallistors wall time**.
 
-kallistors is version 0.8.0 for bulk quantification and GENCODE index construction. Salmon, piscem, the
-mature-plus-nascent kallisto runs, PBMC and the mature-plus-nascent index were measured with 0.6.0.
+kallistors is version 0.8.1. Salmon, piscem and alevin-fry, and kallisto on mature-plus-nascent RNA and
+PBMC, were measured with kallistors 0.6.0 on the same machine.
 
 ### Full transcript quantification
 
@@ -24,14 +24,14 @@ Ranges cover the measured paired-end and single-end cases; single-end uses read 
 
 | Reference and workload | Comparator | Speedup |
 | --- | --- | ---: |
-| GENCODE v50 ALL, real bulk RNA-seq | kallisto 0.52.0 | **19.19–54.89×** |
-| Mature + nascent, TT-seq | kallisto 0.52.0 | **3.30–4.17×** |
-| GENCODE v50 ALL, real bulk RNA-seq | Salmon 2.8.0 sketch | **7.11–8.57×** |
-| GENCODE v50 ALL, real bulk RNA-seq | Salmon 2.8.0 selective alignment | **17.37–20.86×** |
-| GENCODE v50 ALL, real bulk RNA-seq | piscem 0.23.0 + piscem-infer 0.7.0 | **9.26–14.00×** |
-| Mature + nascent, TT-seq | Salmon 2.8.0 sketch | **1.18–1.62×** |
-| Mature + nascent, TT-seq | Salmon 2.8.0 selective alignment | **4.46–5.10×** |
-| Mature + nascent, TT-seq | piscem 0.23.0 + piscem-infer 0.7.0 | **1.45–1.55×** |
+| GENCODE v50 ALL, real bulk RNA-seq | kallisto 0.52.0 | **21.27–55.85×** |
+| Mature + nascent, TT-seq | kallisto 0.52.0 | **10.40–14.94×** |
+| GENCODE v50 ALL, real bulk RNA-seq | Salmon 2.8.0 sketch | **7.88–9.72×** |
+| GENCODE v50 ALL, real bulk RNA-seq | Salmon 2.8.0 selective alignment | **19.25–23.26×** |
+| GENCODE v50 ALL, real bulk RNA-seq | piscem 0.23.0 + piscem-infer 0.7.0 | **10.26–15.19×** |
+| Mature + nascent, TT-seq | Salmon 2.8.0 sketch | **4.22–5.12×** |
+| Mature + nascent, TT-seq | Salmon 2.8.0 selective alignment | **14.08–18.24×** |
+| Mature + nascent, TT-seq | piscem 0.23.0 + piscem-infer 0.7.0 | **4.89–5.18×** |
 
 The GENCODE comparison with original kallisto covers muscle, airway and fibroblast libraries;
 the Salmon/piscem ranges cover muscle and fibroblast. Salmon selective alignment uses
@@ -44,14 +44,15 @@ Times exclude downloads, reference preparation and compilation.
 
 | Reference | kallistors, seconds | kallisto 0.52.0, seconds | Speedup |
 | --- | ---: | ---: | ---: |
-| GENCODE v50 ALL, with lookup tables | 14.59 | 121.49 | **8.33×** |
-| GENCODE v50 ALL, `--no-tables` | 12.50 | 121.49 | **9.72×** |
-| Mature + nascent | 98.69 | 907.84 | **9.20×** |
+| GENCODE v50 ALL, with lookup tables | 12.72 | 121.49 | **9.55×** |
+| GENCODE v50 ALL, `--no-tables` | 10.98 | 121.49 | **11.06×** |
+| Mature + nascent, with lookup tables | 125.31 | 907.84 | **7.24×** |
+| Mature + nascent, `--no-tables` | 98.30 | 907.84 | **9.24×** |
 
 ### Single-cell processing
 
-The complete 10x PBMC FASTQ-to-gene/UMI-matrix pipeline was **2.26× faster** than original
-kallisto with the same downstream bustools processing, and **1.33× faster** than the
+The complete 10x PBMC FASTQ-to-gene/UMI-matrix pipeline was **6.13× faster** than original
+kallisto with the same downstream bustools processing, and **3.62× faster** than the
 piscem + alevin-fry pipeline at eight threads. BUS counts and corrected matrices match
 the original-kallisto control exactly.
 
@@ -113,7 +114,7 @@ for sequence-specific bias correction during quantification.
 
 ```toml
 [dependencies]
-kallistors = "0.8.0"
+kallistors = "0.8.1"
 ```
 
 The library exposes index construction/loading, pseudoalignment and transcript quantification.
@@ -131,6 +132,6 @@ outside the supported surface. Long-read filtering is available for BUS workflow
 - [Rust API examples](https://github.com/deminden/kallistors/blob/main/docs/development.md#using-the-rust-library)
 - [Supported behavior and compatibility limits](https://github.com/deminden/kallistors/blob/main/docs/compatibility.md)
 - [Match-cache memory settings](https://github.com/deminden/kallistors/blob/main/docs/match-cache.md)
-- [0.8.0 release notes](https://github.com/deminden/kallistors/blob/v0.8.0/docs/releases/0.8.0.md)
+- [0.8.1 release notes](https://github.com/deminden/kallistors/blob/v0.8.1/docs/releases/0.8.1.md)
 
 Licensed under the MIT License; see the included `LICENSE` file.

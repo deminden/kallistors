@@ -35,8 +35,9 @@ for 9–16 and so on. The table above applies to `quant --classic` and `pseudoal
 
 These defaults are an allocation policy. They do not imply measured speed gains
 at every thread count or on every dataset. The shared table starts small
-and grows with the run up to its allowance. BUS processing retains its existing
-cache policy and does not accept this option.
+and grows with the run up to its allowance. BUS processing does not accept this option:
+with lookup tables beside the index it shares a cache with the automatic allowance of `quant`,
+otherwise each worker keeps a small one.
 
 ## Explicit budgets
 

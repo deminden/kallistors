@@ -5,10 +5,12 @@ A high-performance Rust implementation of kallisto-style pseudoalignment and RNA
 ## At a glance
 
 - **Fastest measured full quantification**: on the GENCODE v50 datasets at eight threads, paired-end
-  quantification is **19–25× faster** and single-end **35–55× faster** than original kallisto, and
-  **7.1–20.9× faster** than Salmon and piscem + piscem-infer.
-- On the much larger mature-plus-nascent reference it is **3.3–4.2× faster** than original kallisto.
-- Builds kallisto v13-compatible transcriptome indexes **8.3× faster** than original kallisto,
+  quantification is **21–29× faster** and single-end **38–56× faster** than original kallisto, and
+  **7.9–23.3× faster** than Salmon and piscem + piscem-infer.
+- **From transcriptome to nascent RNA with the same commands**: on the much larger mature-plus-nascent
+  reference it is **10.4–14.9× faster** than original kallisto.
+- **Single-cell**: 10x PBMC reads to a gene matrix **6.1× faster** than with original kallisto.
+- Builds kallisto v13-compatible transcriptome indexes **9.6× faster** than original kallisto,
   including lookup tables that let `quant` load a GENCODE index in about 0.1 s. Also loads existing
   compatible indexes.
 - Writes kallisto-style `abundance.tsv`, `run_info.json`, and default `abundance.h5` output.
@@ -22,9 +24,8 @@ reads and reference target sets. Read results use one warmup and
 the median of three runs. Ratios are **comparator time / kallistors time**; above 1 means
 kallistors finished sooner. Peak RSS is shown as **kallistors / comparator** in GiB.
 
-kallistors is **version 0.8.0** in all bulk quantification rows and the GENCODE index row. Salmon
-and piscem were measured with kallistors 0.6.0 on the same machine and were not rerun. The PBMC and
-mature-plus-nascent index results are from 0.6.0.
+kallistors is **version 0.8.1** in all rows. Salmon, piscem and alevin-fry were measured earlier, with
+kallistors 0.6.0 on the same machine, and were not rerun.
 
 GENCODE quantification ranges cover the muscle and fibroblast libraries; mature-plus-nascent
 quantification uses TT-seq. PE means paired-end; SE uses R1 only. Each row includes the complete
@@ -32,19 +33,19 @@ quantification or FASTQ-to-matrix workflow.
 
 | Workload | Reference | Comparator | Time ratio · 1 thread | Time ratio · 8 threads | 8-thread peak RSS, GiB · current/comparator |
 | --- | --- | --- | --- | --- | --- |
-| PE quantification | GENCODE v50 | Salmon 2.8.0 sketch | 3.07–3.25× | 7.11–8.57× | 1.72–1.91 / 1.03–1.39 |
-| PE quantification | GENCODE v50 | Salmon 2.8.0 selective alignment | 6.98–8.95× | 17.37–18.23× | 1.72–1.91 / 2.49–2.59 |
-| PE quantification | GENCODE v50 | piscem 0.23.0 + piscem-infer 0.7.0 | 2.12–2.27× | 9.26–10.42× | 1.72–1.91 / 0.76–0.79 |
-| SE quantification | GENCODE v50 | Salmon 2.8.0 sketch | 2.94–3.84× | 7.26–8.01× | 1.75–2.02 / 1.00–1.09 |
-| SE quantification | GENCODE v50 | Salmon 2.8.0 selective alignment | 8.37–11.35× | 18.82–20.86× | 1.75–2.02 / 2.42–2.51 |
-| SE quantification | GENCODE v50 | piscem 0.23.0 + piscem-infer 0.7.0 | 1.98–2.67× | 11.80–14.00× | 1.75–2.02 / 0.75–0.77 |
-| PE quantification | Mature + nascent | Salmon 2.8.0 sketch | 2.15× | 1.62× | 9.23 / 3.30 |
-| PE quantification | Mature + nascent | Salmon 2.8.0 selective alignment | 6.22× | 4.46× | 9.23 / 5.61 |
-| PE quantification | Mature + nascent | piscem 0.23.0 + piscem-infer 0.7.0 | 1.58× | 1.55× | 9.23 / 3.22 |
-| SE quantification | Mature + nascent | Salmon 2.8.0 sketch | 1.72× | 1.18× | 9.98 / 3.26 |
-| SE quantification | Mature + nascent | Salmon 2.8.0 selective alignment | 7.40× | 5.10× | 9.98 / 5.57 |
-| SE quantification | Mature + nascent | piscem 0.23.0 + piscem-infer 0.7.0 | 1.28× | 1.45× | 9.98 / 3.19 |
-| PBMC FASTQ to matrix | GENCODE v50 | piscem 0.23.0 + alevin-fry 0.18.3 | — | 1.33× | 2.03 / 0.76 |
+| PE quantification | GENCODE v50 | Salmon 2.8.0 sketch | 3.16–3.54× | 7.88–9.72× | 1.72–1.94 / 1.03–1.39 |
+| PE quantification | GENCODE v50 | Salmon 2.8.0 selective alignment | 7.18–9.74× | 19.25–20.67× | 1.72–1.94 / 2.49–2.59 |
+| PE quantification | GENCODE v50 | piscem 0.23.0 + piscem-infer 0.7.0 | 2.18–2.48× | 10.26–11.82× | 1.72–1.94 / 0.76–0.79 |
+| SE quantification | GENCODE v50 | Salmon 2.8.0 sketch | 3.03–4.13× | 7.88–8.93× | 1.75–2.00 / 1.00–1.09 |
+| SE quantification | GENCODE v50 | Salmon 2.8.0 selective alignment | 8.61–12.21× | 20.42–23.26× | 1.75–2.00 / 2.42–2.51 |
+| SE quantification | GENCODE v50 | piscem 0.23.0 + piscem-infer 0.7.0 | 2.03–2.87× | 13.15–15.19× | 1.75–2.00 / 0.75–0.77 |
+| PE quantification | Mature + nascent | Salmon 2.8.0 sketch | 2.43× | 5.12× | 8.86 / 3.30 |
+| PE quantification | Mature + nascent | Salmon 2.8.0 selective alignment | 7.04× | 14.08× | 8.86 / 5.61 |
+| PE quantification | Mature + nascent | piscem 0.23.0 + piscem-infer 0.7.0 | 1.79× | 4.89× | 8.86 / 3.22 |
+| SE quantification | Mature + nascent | Salmon 2.8.0 sketch | 2.17× | 4.22× | 9.70 / 3.26 |
+| SE quantification | Mature + nascent | Salmon 2.8.0 selective alignment | 9.30× | 18.24× | 9.70 / 5.57 |
+| SE quantification | Mature + nascent | piscem 0.23.0 + piscem-infer 0.7.0 | 1.60× | 5.18× | 9.70 / 3.19 |
+| PBMC FASTQ to matrix | GENCODE v50 | piscem 0.23.0 + alevin-fry 0.18.3 | — | 3.62× | 2.03 / 0.76 |
 
 Full quantification includes mapping and native abundance inference/output. Salmon selective
 alignment uses the transcript-only reference without genomic decoys; piscem bulk quantification
@@ -63,21 +64,21 @@ Mapping-only results have separate tables in the
 Compared with original **kallisto 0.52.0**, using the same prepared reads and original-built
 indexes. Times below are **kallistors / original** in seconds; RSS is peak memory usage.
 Bulk timings cover the full quantification command, including loading and output.
-PBMC includes the same downstream bustools matrix pipeline and is from 0.6.0. The other rows are
-from 0.8.0, with [individual runs](docs/quantification-0.8.0-results.json). The kallisto times for
-GENCODE at 8 threads were measured on the same day as 0.8.0, the others with 0.6.0.
+PBMC includes the same downstream bustools matrix pipeline. All kallistors times are from 0.8.1, with
+[individual runs](docs/quantification-0.8.1-results.json). The kallisto times for GENCODE at 8 threads
+were measured with 0.8.0, the others with 0.6.0, all on the same machine.
 
 | Workload | 1 thread, s · current / original | 8 threads, s · current / original | 1-thread time ratio | 8-thread time ratio · original/current | 8-thread peak RSS, GiB · current / original |
 | --- | --- | --- | --- | --- | --- |
-| Muscle · PE | 23.80 / 101.37 | 2.15 / 41.26 | 4.26× | 19.19× | 1.72 / 2.55 |
-| Muscle · SE | 12.94 / 164.56 | 1.40 / 49.14 | 12.72× | 35.10× | 1.75 / 2.51 |
-| Airway · PE | 73.86 / 315.29 | 6.59 / 165.89 | 4.27× | 25.17× | 1.90 / 2.83 |
-| Airway · SE | 42.04 / 1011.02 | 4.07 / 223.40 | 24.05× | 54.89× | 2.01 / 2.80 |
-| Fibroblast · PE | 143.64 / 536.59 | 9.67 / 189.75 | 3.74× | 19.62× | 1.91 / 2.79 |
-| Fibroblast · SE | 78.18 / 1267.38 | 5.63 / 243.94 | 16.21× | 43.33× | 2.02 / 2.72 |
-| TT-seq · mature + nascent · PE | 127.78 / 343.07 | 29.48 / 97.17 | 2.68× | 3.30× | 9.23 / 16.09 |
-| TT-seq · mature + nascent · SE | 87.26 / 344.16 | 23.02 / 96.04 | 3.94× | 4.17× | 9.98 / 16.00 |
-| PBMC · FASTQ to matrix | 407.15 / 940.30 | 80.81 / 182.37 | 2.31× | 2.26× | 2.03 / 2.59 |
+| Muscle · PE | 21.86 / 101.37 | 1.94 / 41.26 | 4.64× | 21.27× | 1.72 / 2.55 |
+| Muscle · SE | 12.03 / 164.56 | 1.29 / 49.14 | 13.68× | 38.09× | 1.75 / 2.51 |
+| Airway · PE | 70.53 / 315.29 | 5.82 / 165.89 | 4.47× | 28.50× | 1.92 / 2.83 |
+| Airway · SE | 41.45 / 1011.02 | 4.00 / 223.40 | 24.39× | 55.85× | 1.99 / 2.80 |
+| Fibroblast · PE | 139.74 / 536.59 | 8.53 / 189.75 | 3.84× | 22.25× | 1.94 / 2.79 |
+| Fibroblast · SE | 75.96 / 1267.38 | 5.05 / 243.94 | 16.68× | 48.30× | 2.00 / 2.72 |
+| TT-seq · mature + nascent · PE | 112.85 / 343.07 | 9.34 / 97.17 | 3.04× | 10.40× | 8.86 / 16.09 |
+| TT-seq · mature + nascent · SE | 69.45 / 344.16 | 6.43 / 96.04 | 4.96× | 14.94× | 9.70 / 16.00 |
+| PBMC · FASTQ to matrix | 142.46 / 940.30 | 29.73 / 182.37 | 6.60× | 6.13× | 2.03 / 2.59 |
 
 Counts for each transcript group (EC) match in every ordinary bulk condition. Full PBMC BUS
 counts and corrected gene/UMI matrices also match exactly. Abundance estimates can still
@@ -89,7 +90,7 @@ datasets, simulation accuracy, bootstrap modes, individual timings, CPU/RSS and 
 agreement. Completed [sequence-bias results](docs/kallisto-comparison-results.md#completed-sequence-bias-observations)
 have their own section because the abundance estimates differ materially; their timing ratios
 are excluded from the table above. See the [benchmark guide](docs/benchmarks.md) for preparation
-and methodology, and the [0.8.0 notes](docs/releases/0.8.0.md) for release changes.
+and methodology, and the [0.8.1 notes](docs/releases/0.8.1.md) for release changes.
 
 ## Index construction
 
@@ -100,22 +101,23 @@ Every successful entry is the median of three builds after one warmup.
 
 | Reference | Tool | Build time, s | Build-time ratio | Peak RSS, GiB | Index size, GiB |
 | --- | --- | ---: | ---: | ---: | ---: |
-| GENCODE v50 | kallistors 0.8.0, with lookup tables | 14.59 | 1.00× | 5.54 | 1.19 + 1.14 |
-| GENCODE v50 | kallistors 0.8.0, `--no-tables` | 12.50 | 0.86× | 5.43 | 1.19 |
-| GENCODE v50 | kallisto 0.52.0 | 121.49 | 8.33× | 7.69 | 1.19 |
-| GENCODE v50 | Salmon 2.8.0 | 52.18 | 3.58× | 10.11 | 1.96 |
-| GENCODE v50 | piscem 0.23.0 | 47.12 | 3.23× | 5.14 | 0.57 |
-| GENCODE v50 | Fulgor 4.2.0 | 46.28 | 3.17× | 14.15 | 0.35 |
-| GENCODE v50 | Themisto 3.2.2 | 201.08 | 13.78× | 8.97 | 0.48 |
-| Mature + nascent | kallistors 0.6.0 | 98.69 | 1.00× | 18.80 | 5.94 |
-| Mature + nascent | kallisto 0.52.0 | 907.84 | 9.20× | 20.15 | 6.13 |
-| Mature + nascent | Salmon 2.8.0 | 255.78 | 2.59× | 15.42 | 5.31 |
-| Mature + nascent | piscem 0.23.0 | 240.47 | 2.44× | 11.94 | 3.08 |
+| GENCODE v50 | kallistors 0.8.1, with lookup tables | 12.72 | 1.00× | 4.97 | 1.23 + 1.14 |
+| GENCODE v50 | kallistors 0.8.1, `--no-tables` | 10.98 | 0.86× | 5.22 | 1.23 |
+| GENCODE v50 | kallisto 0.52.0 | 121.49 | 9.55× | 7.69 | 1.19 |
+| GENCODE v50 | Salmon 2.8.0 | 52.18 | 4.10× | 10.11 | 1.96 |
+| GENCODE v50 | piscem 0.23.0 | 47.12 | 3.70× | 5.14 | 0.57 |
+| GENCODE v50 | Fulgor 4.2.0 | 46.28 | 3.64× | 14.15 | 0.35 |
+| GENCODE v50 | Themisto 3.2.2 | 201.08 | 15.81× | 8.97 | 0.48 |
+| Mature + nascent | kallistors 0.8.1, with lookup tables | 125.31 | 1.00× | 18.80 | 5.94 + 8.34 |
+| Mature + nascent | kallistors 0.8.1, `--no-tables` | 98.30 | 0.78× | 18.78 | 5.94 |
+| Mature + nascent | kallisto 0.52.0 | 907.84 | 7.24× | 20.15 | 6.13 |
+| Mature + nascent | Salmon 2.8.0 | 255.78 | 2.04× | 15.42 | 5.31 |
+| Mature + nascent | piscem 0.23.0 | 240.47 | 1.92× | 11.94 | 3.08 |
 | Mature + nascent | Fulgor 4.2.0 | Unavailable | — | — | — |
-| Mature + nascent | Themisto 3.2.2 | 1504.83 | 15.25× | 12.37 | 3.23 |
+| Mature + nascent | Themisto 3.2.2 | 1504.83 | 12.01× | 12.37 | 3.23 |
 
-The lookup tables add disk space and speed up `quant`; the mature-plus-nascent reference is too large for
-them. Times exclude downloads, reference preparation and tool compilation; index sizes cover the
+The lookup tables add disk space and speed up `quant` and `bus`. The other tools were measured with
+kallistors 0.6.0. Times exclude downloads, reference preparation and tool compilation; index sizes cover the
 saved indexes. All completed runs are retained, including background-activity flags.
 Fulgor's nascent build failed.
 See the [original build details](docs/kallisto-comparison-results.md#index-construction),
@@ -165,6 +167,9 @@ kallistors quant -i transcripts.idx -o single_out -t 8 \
 # Quantify multiple samples with one index load
 kallistors quant -i transcripts.idx -o results -t 8 --batch samples.tsv
 
+# Mature plus nascent RNA: give both FASTA files, then quantify as above
+kallistors index -i nac.idx -t 8 mature.fa.gz nascent.fa.gz
+
 # Generate BUS output for 10x Genomics v3
 kallistors bus -i transcripts.idx -o bus_out -t 8 -x 10XV3 reads_1.fq.gz reads_2.fq.gz
 ```
@@ -174,7 +179,7 @@ kallistors bus -i transcripts.idx -o bus_out -t 8 -x 10XV3 reads_1.fq.gz reads_2
 - A batch manifest is a headerless TSV with a sample ID and two FASTQ paths per row
   for paired-end input, or one path with `--single`. Results go to `results/<sample-id>/`.
   See the [batch manifest format](docs/usage.md#quantify-a-batch-of-samples).
-- `index` also writes `transcripts.idx.tables`, which `quant` loads to start faster. Keep it beside the
+- `index` also writes `transcripts.idx.tables`, which `quant` and `bus` load to run faster. Keep it beside the
   index. For an existing index, run `kallistors index-tables -i transcripts.idx -t 8` once.
 - `quant --classic` reproduces the engine of version 0.7. The default engine finds the same equivalence
   classes; estimated counts differed by at most 1.5e-8 reads. See
@@ -209,7 +214,7 @@ construction, paired-end quantification, threading and fragment sampling.
   [Salmon/piscem](docs/salmon-piscem-results.md), [original kallisto](docs/kallisto-comparison-results.md)
   and [mapping-only tools](docs/mapping-comparison-results.md).
 - [Development guide](docs/development.md): Rust API examples, testing, debugging and source layout.
-- [Release notes](docs/releases/0.8.0.md).
+- [Release notes](docs/releases/0.8.1.md).
 
 ## Contributing
 

@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.8.1
+
+See the [0.8.1 release notes](docs/releases/0.8.1.md).
+
+### Changed
+
+- `index` and `index-tables` write lookup tables for graphs of up to 2.1 billion k-mers instead of 537 million. `quant`
+  with a human mature-plus-nascent index was 3.2–3.6 times as fast as 0.8.0 (Apple M5, 8 threads). Results are unchanged.
+- `bus` loads the tables for sequence-only FASTQ technologies with one cDNA read, such as 10x, and shares its k-mer
+  cache between workers. It was about three times as fast with the same records.
+- The transcript lists of a read from a repeat are intersected shortest first.
+
+### Fixed
+
+- `index` no longer fails when only the lookup tables cannot be written, for example on a full disk. It warns, removes
+  the unfinished file and keeps the complete index.
+
 ## 0.8.0
 
 See the [0.8.0 release notes](docs/releases/0.8.0.md).

@@ -72,15 +72,16 @@ bit-for-bit those of earlier versions:
 Equivalence classes and their counts were identical in every validated library.
 
 `quant --classic` runs the engine of version 0.7 instead, for example to continue a study with
-the exact numbers of earlier runs. `--bias` and `--bootstrap-samples` are only available there
+the numbers of earlier runs. With one thread (`-t 1`) they are the same to the last digit; with more,
+the last digits vary from run to run, as they did in 0.7. `--bias` and `--bootstrap-samples` are only available there
 and select it by themselves; `quant` reports that.
 
 ### Lookup tables beside an index
 
 Most of the time to load an index goes into tables that are the same every time. `kallistors
-index` therefore stores them beside the index, as `transcripts.idx.tables`, and `quant` loads them.
-They are about as large as the index (1.2 GB for GENCODE v50), reduce the memory of `quant` and
-do not change its results. The index itself has the format of kallisto and does not depend on them.
+index` therefore stores them beside the index, as `transcripts.idx.tables`, and `quant` and `bus` load
+them. They need about as much space as the index (1.2 GB for GENCODE v50, 9 GB for human mature plus
+nascent RNA) and do not change results. The index itself has the format of kallisto and does not depend on them.
 
 - Skip them with `kallistors index --no-tables`, for example if disk space matters more.
 - Add them to an index from kallisto or an earlier version:
@@ -89,14 +90,33 @@ do not change its results. The index itself has the format of kallisto and does 
   kallistors index-tables -i transcripts.idx -t 8
   ```
 
-- Keep the two files together when you move or copy an index. Without the tables, `quant` works as
-  well and builds them in memory each time.
-- If the index was replaced, `quant` reports that the old tables do not belong to it and ignores
+- Keep the two files together when you move or copy an index. Without the tables, `quant` and
+  `bus` work as well, but more slowly, and say how to add them.
+- If the index was replaced, `quant` and `bus` report that the old tables do not belong to it and ignore
   them. Run `index-tables` again.
+- If they cannot be written, for example because the disk is full, `index` warns and leaves a complete
+  index.
 
-Some indexes have no tables, and `quant` loads them as before: those with more than 537 million
-k-mers, such as the human mature-plus-nascent reference, amino-acid indexes, indexes with a k-mer size
-other than 31 and those with shades.
+`bus` uses them for technologies with barcode, UMI and one cDNA read in FASTQ files, such as 10x. BAM input,
+paired cDNA reads, tag sequences and long reads load the index as before.
+
+Some indexes have no tables, and are loaded as before: those with more than 2.1 billion k-mers, amino-acid
+indexes, indexes with a k-mer size other than 31 and those with shades.
+
+### Mature plus nascent RNA
+
+A reference with introns or whole pre-mRNAs needs no other options. Give all FASTA files to `index` and use the
+index with `quant` or `bus` as usual:
+
+```bash
+kallistors index -i nac.idx -t 8 mature.fa.gz nascent.fa.gz
+kallistors quant -i nac.idx -o out -t 8 reads_1.fq.gz reads_2.fq.gz
+```
+
+Only the resources grow with the reference. For the human mature-plus-nascent reference (1.6 billion k-mers), the
+index and its tables take 15 GB of disk space, building them up to 19 GiB of memory and `quant` 9 to 10 GiB, against
+2.6 GB, 5 GiB and 2 GiB for GENCODE v50. See the [measurements](releases/0.8.1.md#from-transcriptome-to-nascent-rna) for
+references in between.
 
 ### Bootstrap samples
 
