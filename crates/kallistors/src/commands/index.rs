@@ -53,7 +53,16 @@ pub fn run(args: Args) -> Result<()> {
             eprintln!("[index] quant builds its lookup tables for this kind of index");
             Ok(())
         }
-        written => written.context("failed to write the lookup tables"),
+        // The index is complete and works without them.
+        Err(error) => {
+            eprintln!(
+                "[index] warning: the index is complete, but its lookup tables could not be written: \
+                 {error}. quant works without them; to add them: kallistors index-tables -i {}",
+                args.output.display()
+            );
+            Ok(())
+        }
+        Ok(()) => Ok(()),
     }
 }
 

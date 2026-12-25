@@ -88,14 +88,6 @@ impl BifrostIndex {
         }
         let mut stored = Vec::new();
         let mut bytes = 0usize;
-        let mut candidates = Vec::new();
-        self.minz_positions
-            .for_each_large_bucket(minimum, |bucket, positions| {
-                candidates.push((bucket, positions.len()));
-            });
-        // Admit the largest buckets first so a bounded directory retains its
-        // coverage when the reference also contains many medium buckets.
-        candidates.sort_unstable_by_key(|(_, positions)| std::cmp::Reverse(*positions));
         // Charge the exact prospective sparse-directory size on each
         // admission. Eligible but uncached buckets require no address slots.
         // The serial and parallel paths use exactly the same builder and
@@ -109,6 +101,14 @@ impl BifrostIndex {
                     .ok()
             })
             .flatten();
+        let mut candidates = match &pool {
+            Some(pool) => pool.install(|| self.minz_positions.large_buckets(minimum)),
+            None => self.minz_positions.large_buckets(minimum),
+        };
+        // Admit the largest buckets first so a bounded directory retains its
+        // coverage when the reference also contains many medium buckets.
+        candidates.sort_unstable_by_key(|(_, positions)| std::cmp::Reverse(*positions));
+        let batch = threads.clamp(1, 16);
         let mut begin = 0;
         while begin < candidates.len() {
             let Some(available) = candidate_available(stored.len(), bytes, budget) else {
@@ -126,11 +126,11 @@ impl BifrostIndex {
                 let mut scratch = candidates[begin]
                     .1
                     .saturating_mul(CONSTRUCTION_BYTES_PER_POSTING);
-                while end < candidates.len() && end - begin < 256 {
+                while end < candidates.len() && end - begin < 256 * batch {
                     let next = candidates[end]
                         .1
                         .saturating_mul(CONSTRUCTION_BYTES_PER_POSTING);
-                    if scratch.saturating_add(next) > 8 * 1024 * 1024 {
+                    if scratch.saturating_add(next) > batch * 8 * 1024 * 1024 {
                         break;
                     }
                     scratch += next;

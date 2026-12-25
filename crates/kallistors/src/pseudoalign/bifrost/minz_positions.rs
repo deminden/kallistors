@@ -1,6 +1,7 @@
 //! Minimizer offsets and graph positions.
 
 use super::*;
+use rayon::prelude::*;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum MinzOffsets {
@@ -152,51 +153,26 @@ impl MinzPositionIndex {
             .map_or_else(|| self.offsets.len().saturating_sub(1), Vec::len)
     }
 
-    pub(super) fn for_each_large_bucket(
-        &self,
-        minimum: usize,
-        mut visit: impl FnMut(usize, &[u64]),
-    ) {
-        if let Some(entries) = &self.inline {
-            let scanned;
-            #[cfg(target_arch = "aarch64")]
-            {
-                let mut offset_base = 0;
-                // Most descriptors are small. Reject eight at once using a
-                // conservative unsigned bound, then recheck every selected
-                // descriptor scalarly so the overcrowded flag cannot affect
-                // inclusion, ordering or the supported minimum==0 case.
-                let (blocks, _) = entries.as_chunks::<8>();
-                for block in blocks {
-                    if inline_block_may_contain_large(block, minimum) {
-                        for (offset, &entry) in block.iter().enumerate() {
-                            if entry >> 63 != 0 && ((entry >> 32) & 0x1fff_ffff) as usize >= minimum
-                            {
-                                visit(offset_base + offset, self.get(offset_base + offset));
-                            }
-                        }
-                    }
-                    offset_base += 8;
-                }
-                scanned = offset_base;
-            }
-            #[cfg(not(target_arch = "aarch64"))]
-            {
-                scanned = 0;
-            }
-            for (bucket, &entry) in entries.iter().enumerate().skip(scanned) {
-                if entry >> 63 != 0 && ((entry >> 32) & 0x1fff_ffff) as usize >= minimum {
-                    visit(bucket, self.get(bucket));
-                }
-            }
-        } else {
-            for bucket in 0..self.len() {
-                let positions = self.get(bucket);
-                if positions.len() >= minimum {
-                    visit(bucket, positions);
-                }
-            }
-        }
+    /// The buckets with at least `minimum` positions and how many they have, in
+    /// ascending order. Uses the threads of the current pool.
+    pub(super) fn large_buckets(&self, minimum: usize) -> Vec<(usize, usize)> {
+        const PART: usize = 1 << 20;
+        let Some(entries) = &self.inline else {
+            let buckets = (0..self.len()).map(|bucket| (bucket, self.get(bucket).len()));
+            return buckets.filter(|&(_, len)| len >= minimum).collect();
+        };
+        let parts: Vec<Vec<_>> = entries
+            .par_chunks(PART)
+            .enumerate()
+            .map(|(part, entries)| {
+                let mut found = Vec::new();
+                large_entries(entries, minimum, |at, len| {
+                    found.push((part * PART + at, len));
+                });
+                found
+            })
+            .collect();
+        parts.concat()
     }
 
     pub(super) fn cursors(&self) -> Vec<usize> {
@@ -339,6 +315,31 @@ impl Index<usize> for MinzPositionIndex {
     }
 }
 
+/// Visit the descriptors of lists with at least `minimum` positions.
+fn large_entries(entries: &[u64], minimum: usize, mut visit: impl FnMut(usize, usize)) {
+    let mut check = |at: usize, entry: u64| {
+        let len = ((entry >> 32) & 0x1fff_ffff) as usize;
+        if entry >> 63 != 0 && len >= minimum {
+            visit(at, len);
+        }
+    };
+    let (blocks, rest) = entries.as_chunks::<8>();
+    for (block, values) in blocks.iter().enumerate() {
+        // Most descriptors are small. Reject eight at once using a conservative
+        // unsigned bound; the overcrowded flag cannot affect the check above.
+        #[cfg(target_arch = "aarch64")]
+        if !inline_block_may_contain_large(values, minimum) {
+            continue;
+        }
+        for (at, &entry) in values.iter().enumerate() {
+            check(block * 8 + at, entry);
+        }
+    }
+    for (at, &entry) in rest.iter().enumerate() {
+        check(blocks.len() * 8 + at, entry);
+    }
+}
+
 #[cfg(target_arch = "aarch64")]
 #[inline]
 fn inline_block_may_contain_large(block: &[u64], minimum: usize) -> bool {
@@ -388,22 +389,17 @@ mod large_bucket_tests {
                     let entry = index.inline.as_ref().unwrap()[bucket];
                     entry >> 63 != 0 && ((entry >> 32) & 0x1fff_ffff) as usize >= minimum
                 })
-                .map(|bucket| (bucket, index.get(bucket).to_vec()))
+                .map(|bucket| (bucket, index.get(bucket).len()))
                 .collect();
-            let mut actual = Vec::new();
-            index.for_each_large_bucket(minimum, |bucket, values| {
-                actual.push((bucket, values.to_vec()))
-            });
-            assert_eq!(actual, expected, "minimum={minimum}");
+            assert_eq!(index.large_buckets(minimum), expected, "minimum={minimum}");
         }
         let csr = MinzPositionIndex::from_counts(counts.to_vec());
         for minimum in [0, 1, 2, 64, 66] {
             let expected: Vec<_> = (0..csr.len())
-                .filter(|&bucket| csr.get(bucket).len() >= minimum)
+                .map(|bucket| (bucket, csr.get(bucket).len()))
+                .filter(|&(_, len)| len >= minimum)
                 .collect();
-            let mut actual = Vec::new();
-            csr.for_each_large_bucket(minimum, |bucket, _| actual.push(bucket));
-            assert_eq!(actual, expected);
+            assert_eq!(csr.large_buckets(minimum), expected);
         }
     }
 }

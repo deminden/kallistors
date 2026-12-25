@@ -25,7 +25,7 @@ pub(super) use read::{
 pub(crate) use runtime::reset_thread_local_caches;
 pub(super) use runtime::{
     FilterBlock, KmerFilter, MatchCacheBudgetScope, SharedMatchTable, ensure_cache_context,
-    fast_path_enabled, graph_kmers, packed_lists_allowed, with_mphf_lookup_cache, worth_building,
+    fast_path_enabled, graph_kmers, packed_lists_allowed, with_mphf_lookup_cache,
 };
 
 pub(crate) use filters::{block_rooms, filter_ec_by_fragment_and_strand_cow};

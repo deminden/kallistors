@@ -11,10 +11,10 @@ use crate::pseudoalign::BifrostIndex;
 
 const BITS_PER_KEY: usize = 12;
 const PROBES: u32 = 6;
-/// Largest graph, in k-mers, that gets a filter (768 MiB of blocks). The
-/// filter speeds up mapping on GENCODE v50 (207 million k-mers). On the much
-/// larger mature-plus-nascent graph, building it costs more time than it saves
-/// and adds several GiB.
+/// Largest graph, in k-mers, that gets a filter when an index is loaded
+/// (768 MiB of blocks). The filter speeds up mapping on GENCODE v50 (207
+/// million k-mers). On the much larger mature-plus-nascent graph, building it
+/// takes longer than it saves; there it only comes ready-made from the tables.
 const MAX_KMERS: usize = 1 << 29;
 
 pub(crate) fn worth_building(kmers: usize) -> bool {
@@ -78,16 +78,40 @@ impl KmerFilter {
         if index.use_shade {
             return None;
         }
-        let abundant: Vec<u64> = index
-            .h_kmer_map
-            .as_ref()
-            .map_or_else(Vec::new, |map| map.keys().copied().collect());
+        let abundant = Self::abundant(index);
         Self::build_from(&index.encoded_unitigs, &abundant, index.k, threads)
     }
 
+    /// `build` for a graph of any size.
+    pub(crate) fn build_any(index: &BifrostIndex, threads: usize) -> Option<Self> {
+        Self::fill(
+            &index.encoded_unitigs,
+            &Self::abundant(index),
+            index.k,
+            threads,
+        )
+    }
+
+    fn abundant(index: &BifrostIndex) -> Vec<u64> {
+        let map = index.h_kmer_map.as_ref();
+        map.map_or_else(Vec::new, |map| map.keys().copied().collect())
+    }
+
     /// Build from the graph's unitig and KM sequences plus the canonical
-    /// abundant k-mers, before the rest of the index exists.
+    /// abundant k-mers, before the rest of the index exists. `None` as for
+    /// `build`.
     pub(crate) fn build_from(
+        encoded: &crate::pseudoalign::bifrost::EncodedUnitigs,
+        abundant: &[u64],
+        k: usize,
+        threads: usize,
+    ) -> Option<Self> {
+        worth_building(graph_kmers(encoded, k)? + abundant.len())
+            .then(|| Self::fill(encoded, abundant, k, threads))
+            .flatten()
+    }
+
+    fn fill(
         encoded: &crate::pseudoalign::bifrost::EncodedUnitigs,
         abundant: &[u64],
         k: usize,
@@ -101,9 +125,6 @@ impl KmerFilter {
         let count = unitigs.count();
         let km_count = km.count();
         let windows = graph_kmers(encoded, k)? + abundant.len();
-        if !worth_building(windows) {
-            return None;
-        }
         let per_partition = (windows * BITS_PER_KEY).div_ceil(512 * PARTITIONS).max(1);
         let blocks = per_partition * PARTITIONS;
         let mut filter = Self {

@@ -13,13 +13,13 @@ use super::block_annotations::{BlockRoom, BlockRooms, MOST_ROOM, room_code};
 use super::ec_storage::{CompactEcBlock, FlatEcBlocks};
 use super::*;
 use crate::pseudoalign::core::{
-    FilterBlock, KmerFilter, block_rooms, graph_kmers, packed_lists_allowed, worth_building,
+    FilterBlock, KmerFilter, block_rooms, graph_kmers, packed_lists_allowed,
 };
 use crate::pseudoalign::{PseudoalignOptions, packed};
 use crate::util::memory::{Plain, zeroed};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 const MAGIC: u64 = u64::from_le_bytes(*b"klstab07");
 /// Ordinary nodes decoded per task when positions are needed.
@@ -66,6 +66,9 @@ const HEADER: usize = 1 + LAYOUT_WORDS + ARRAYS;
 
 /// The k-mer size of indexes with tables.
 const K: usize = 31;
+/// Largest graph, in k-mers, that gets tables. The human mature-plus-nascent
+/// graph has 1.6 billion; its tables are mapped to 9 GB of memory.
+const MAX_KMERS: usize = 1 << 31;
 
 fn unsupported() -> Error {
     Error::UnsupportedFeature("tables for this index".into())
@@ -77,7 +80,7 @@ impl BifrostIndex {
         self.k == K
             && !self.use_shade
             && self.transcript_lengths.len() <= packed::TRANSCRIPTS
-            && graph_kmers(&self.encoded_unitigs, K).is_some_and(worth_building)
+            && graph_kmers(&self.encoded_unitigs, K).is_some_and(|kmers| kmers <= MAX_KMERS)
     }
 }
 
@@ -134,7 +137,7 @@ fn survey(path: &Path) -> Result<(Layout, Vec<u64>)> {
         kmers += len.saturating_sub(K as u64 - 1) as usize;
         reader.seek_relative(len.div_ceil(4) as i64)?;
     }
-    if k != K as i64 || !worth_building(kmers) {
+    if k != K as i64 || kmers > MAX_KMERS {
         return Err(unsupported());
     }
     let km_unitigs = reader.stream_position()?;
@@ -213,7 +216,7 @@ pub fn write_index_tables(path: &Path, threads: usize) -> Result<u64> {
     }
     // Refuses most indexes that cannot have tables before they are loaded.
     let (mut layout, tasks) = survey(path)?;
-    let index = build_bifrost_index_with_positions_threaded_impl(
+    let mut index = build_bifrost_index_with_positions_threaded_impl(
         path,
         true,
         threads.max(2),
@@ -222,6 +225,10 @@ pub fn write_index_tables(path: &Path, threads: usize) -> Result<u64> {
         false,
         true,
     )?;
+    // Large graphs are loaded without a filter.
+    if index.kmer_filter.is_none() {
+        index.kmer_filter = KmerFilter::build_any(&index, threads.max(1)).map(Arc::new);
+    }
     let (
         SequenceMetadata::Compact(metadata),
         Some(states),
@@ -297,21 +304,31 @@ pub fn write_index_tables(path: &Path, threads: usize) -> Result<u64> {
     ];
     let target = index_tables_path(path);
     let partial = target.with_extension("tables.partial");
-    let mut out = std::io::BufWriter::with_capacity(1 << 20, File::create(&partial)?);
+    let size = write_arrays(&partial, layout, &arrays)
+        .and_then(|size| std::fs::rename(&partial, &target).map(|()| size));
+    if size.is_err() {
+        // For example without space for all of it.
+        let _ = std::fs::remove_file(&partial);
+    }
+    Ok(size?)
+}
+
+/// Write the header and the arrays; returns the size of the file.
+fn write_arrays(path: &Path, layout: Layout, arrays: &[&[u8]; ARRAYS]) -> std::io::Result<u64> {
+    let mut out = std::io::BufWriter::with_capacity(1 << 20, File::create(path)?);
     out.write_all(&MAGIC.to_le_bytes())?;
     out.write_all(bytes_of(&[layout]))?;
-    for array in &arrays {
+    for array in arrays {
         out.write_all(&(array.len() as u64).to_le_bytes())?;
     }
     let mut at = HEADER as u64 * 8;
-    for array in &arrays {
+    for array in arrays {
         let start = at.next_multiple_of(ALIGN);
         out.write_all(&[0; ALIGN as usize][..(start - at) as usize])?;
         out.write_all(array)?;
         at = start + array.len() as u64;
     }
     out.into_inner().map_err(|error| error.into_error())?;
-    std::fs::rename(&partial, &target)?;
     Ok(at)
 }
 
@@ -699,10 +716,10 @@ pub fn load_with_tables(
             })?;
         }
     }
-    let nodes = std::sync::Arc::new(nodes.1);
+    let nodes = Arc::new(nodes.1);
     let mut flat_ec = FlatEcIndex::new(0);
     if flat {
-        flat_ec.nodes = Some(std::sync::Arc::clone(&nodes));
+        flat_ec.nodes = Some(Arc::clone(&nodes));
         flat_ec.blocks = FlatEcBlocks::Compact {
             values: values.1,
             overflow: overflow.1,
@@ -744,7 +761,7 @@ pub fn load_with_tables(
         km_unitigs: Vec::new(),
         h_kmers: Vec::new(),
         h_kmer_map,
-        kmer_filter: Some(std::sync::Arc::new(
+        kmer_filter: Some(Arc::new(
             KmerFilter::from_parts(filter.1, layout.filter_partition as usize, k)
                 .ok_or_else(|| invalid("filter size"))?,
         )),
