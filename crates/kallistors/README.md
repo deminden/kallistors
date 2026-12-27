@@ -14,7 +14,7 @@ mature-plus-nascent RNA. The commands are the same for both references.
 Native release builds on the same Apple Silicon machine, eight requested threads, one warmup and the
 median of three measured runs. **Speedup = comparator wall time / kallistors wall time**.
 
-kallistors is version 0.8.1; version 0.9.0 has the same engines. Salmon, piscem and alevin-fry, and kallisto on mature-plus-nascent RNA and
+kallistors is version 0.8.1; versions 0.9.0 and 0.9.1 have the same engines. Salmon, piscem and alevin-fry, and kallisto on mature-plus-nascent RNA and
 PBMC, were measured with kallistors 0.6.0 on the same machine.
 
 ### Full transcript quantification
@@ -116,7 +116,7 @@ for sequence-specific bias correction during quantification.
 
 ```toml
 [dependencies]
-kallistors = "0.9.0"
+kallistors = "0.9.1"
 ```
 
 The library exposes index construction/loading, pseudoalignment and transcript quantification.

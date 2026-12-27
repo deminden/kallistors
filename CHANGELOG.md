@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.1
+
+See the [0.9.1 release notes](docs/releases/0.9.1.md).
+
+### Changed
+
+- Roaring bitmaps in indexes are read and written in Rust instead of with CRoaring. The files are byte-identical.
+- mimalloc is a default feature. `default-features = false` builds the library and the program without any C code.
+
+The command line and all results are unchanged.
+
 ## 0.9.0
 
 See the [0.9.0 release notes](docs/releases/0.9.0.md).

@@ -695,7 +695,7 @@ full-width/scalar fallbacks. Important boundaries:
    MPHF collision merging preserves survivor order, generates initial IDs implicitly on large
    builds, compacts later survivors in place, reserves exact survivor capacity and retires
    consumed shards. Serialized graph bitmaps are released before MPHF construction. Small bitmap
-   serialization is byte-checked against CRoaring, with the general serializer as fallback; node output remains ordered.
+   serialization is byte-checked against CRoaring, with the general serializer of `index/bitmap.rs` as fallback; node output remains ordered.
 6. Completed scratch is released before later allocations overlap. Page retirement on macOS/Linux
    touches only wholly unused page-aligned ranges and preserves allocator ownership/live bytes.
    The requested worker pool handles construction and independent cleanup.

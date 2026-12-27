@@ -52,7 +52,9 @@ impl IndexWorkers {
     }
 
     #[cfg(not(feature = "mimalloc"))]
-    pub(super) fn collect_unused<T>(&self, _allocation: &[T]) {}
+    pub(super) fn collect_unused<T>(&self, _allocation: &[T]) {
+        let _ = self.threads;
+    }
 
     pub(super) fn install<R: Send>(&self, operation: impl FnOnce() -> R + Send) -> R {
         match &self.owned {
