@@ -3,6 +3,7 @@ pub(crate) use super::bitmap::deserialize_compatible_to_vec as deserialize_roari
 use super::hashing::xorshift_next;
 pub use super::hashing::{encode_minimizer_rep, minimizer_hash};
 pub(crate) use super::hashing::{wyhash, wyhash16_words};
+use super::layout::{RecordWidth, damaged, final_entries_width, fits, read_bytes};
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -37,6 +38,8 @@ pub struct BooPhf {
     final_hash: HashMap<[u8; 8], u64>,
     compact_levels: bool,
     absolute_levels: bool,
+    /// Whether keys were hashed as 16 bytes, the last eight of them empty.
+    wide_keys: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -165,15 +168,22 @@ struct BitVector {
 impl BitVector {
     #[cfg(test)]
     fn load<R: Read>(reader: &mut R) -> Result<Self> {
-        Self::load_with_layout(reader, false)
+        Self::load_with_layout(reader, false, &mut { u64::MAX })
     }
 
-    fn load_with_layout<R: Read>(reader: &mut R, absolute: bool) -> Result<Self> {
+    /// `left` counts down the bytes that the array can have.
+    fn load_with_layout<R: Read>(reader: &mut R, absolute: bool, left: &mut u64) -> Result<Self> {
+        let mut array = |reader: &mut R| -> Result<Vec<u64>> {
+            let len = read_u64_le(reader)?;
+            *left = left.saturating_sub(8);
+            let words = fits(len, 8, *left, "words of the hash function")?;
+            *left -= len * 8;
+            read_u64_array(reader, words)
+        };
         let size = read_u64_le(reader)?;
-        let nchar = read_u64_le(reader)?;
-        let bit_array = read_u64_array(reader, nchar as usize)?;
-        let ranks_len = read_u64_le(reader)? as usize;
-        let ranks = read_u64_array(reader, ranks_len)?;
+        let bit_array = array(reader)?;
+        let nchar = bit_array.len() as u64;
+        let ranks = array(reader)?;
         let mut ranked_words = Vec::with_capacity(if absolute { 0 } else { bit_array.len() });
         let mut absolute_words = Vec::with_capacity(if absolute { bit_array.len() } else { 0 });
         let mut completed = 0usize;
@@ -231,6 +241,29 @@ impl BitVector {
             rank_bases,
             absolute_words,
         })
+    }
+
+    /// The number of keys after this level if `before` precede it and all
+    /// ranks and positions agree with that.
+    fn checked_ranks(&self, before: u64) -> Option<u64> {
+        let bits = self.bit_array.len() as u64 * 64;
+        if self._size == 0
+            || self._size > bits
+            || (self.ranks.len() as u64) < self._size.div_ceil(512)
+        {
+            return None;
+        }
+        let mut rank = before;
+        for (words, &stored) in self.bit_array.chunks(8).zip(&self.ranks) {
+            if stored != rank {
+                return None;
+            }
+            rank += words
+                .iter()
+                .map(|word| u64::from(word.count_ones()))
+                .sum::<u64>();
+        }
+        Some(rank)
     }
 
     fn promote_absolute_words(&mut self) {
@@ -495,27 +528,63 @@ impl BooPhf {
             }
         }
     }
+    /// Read the hash function of an index with records of 8 bytes.
     pub fn load<R: Read>(reader: &mut R) -> Result<Self> {
+        Self::load_section(reader, u64::MAX, &mut Some(RecordWidth::Eight))
+    }
+
+    /// Read a hash function that takes `left` bytes. Its last level can show
+    /// the width of the index's records; `set_key_width` sets it if others do.
+    pub(crate) fn load_section<R: Read>(
+        reader: &mut R,
+        mut left: u64,
+        width: &mut Option<RecordWidth>,
+    ) -> Result<Self> {
         let gamma = read_f64_le(reader)?;
         let nb_levels = read_i32_le(reader)?;
         let lastbitsetrank = read_u64_le(reader)?;
         let nelem = read_u64_le(reader)?;
-        let mut levels = Vec::with_capacity(nb_levels as usize);
+        // Each level has a size and two arrays.
+        let count = u64::try_from(nb_levels).map_err(|_| damaged("levels of its hash function"))?;
+        left = left.saturating_sub(28);
+        let mut levels = Vec::with_capacity(fits(count, 24, left, "levels of the hash function")?);
+        let mut keys = 0;
         for level in 0..nb_levels {
             let prefer_absolute = nelem >= (1 << 28) && level < nb_levels.saturating_sub(1);
-            let bitset = BitVector::load_with_layout(reader, prefer_absolute)?;
+            let bitset = BitVector::load_with_layout(reader, prefer_absolute, &mut left)?;
+            left = left.saturating_sub(8);
             let hash_domain = bitset.domain();
+            // The last level holds no keys: they are listed below.
+            if level < nb_levels - 1 {
+                keys = bitset
+                    .checked_ranks(keys)
+                    .ok_or_else(|| damaged("ranks of its hash function"))?;
+            }
             levels.push(BooLevel {
                 bitset,
                 hash_domain,
                 reduced_domain: (hash_domain != 0).then(|| ReducedDomain::new(hash_domain)),
             });
         }
-        let final_hash_size = read_u64_le(reader)? as usize;
-        let mut final_hash = HashMap::with_capacity(final_hash_size);
+        let final_hash_size = read_u64_le(reader)?;
+        left = left.saturating_sub(8);
+        let entries = fits(final_hash_size, 16, left, "minimizers of the hash function")?;
+        // Without a known end the entries cannot show their width.
+        if left < u64::MAX / 2 {
+            final_entries_width(final_hash_size, left, width)?;
+            if lastbitsetrank != keys || lastbitsetrank.checked_add(final_hash_size) != Some(nelem)
+            {
+                return Err(damaged("the number of its minimizers"));
+            }
+        }
+        let record = width.unwrap_or(RecordWidth::Eight);
+        let mut final_hash = HashMap::with_capacity(entries);
         for _ in 0..final_hash_size {
-            let key = read_u64_le(reader)?;
+            let key = record.read(reader)?;
             let val = read_u64_le(reader)?;
+            if val >= final_hash_size {
+                return Err(damaged("ranks of its hash function"));
+            }
             final_hash.insert(key.to_le_bytes(), val);
         }
         let compact_levels = levels
@@ -545,8 +614,31 @@ impl BooPhf {
             final_hash,
             compact_levels,
             absolute_levels,
+            wide_keys: *width == Some(RecordWidth::Sixteen),
         };
         Ok(phf)
+    }
+
+    /// Choose the hash for the width of the index's records.
+    pub(crate) fn set_key_width(&mut self, width: RecordWidth) {
+        self.wide_keys = width == RecordWidth::Sixteen;
+    }
+
+    pub(crate) fn key_width(&self) -> RecordWidth {
+        if self.wide_keys {
+            RecordWidth::Sixteen
+        } else {
+            RecordWidth::Eight
+        }
+    }
+
+    #[inline(always)]
+    fn hash(&self, key: &[u8; 8]) -> u64 {
+        if self.wide_keys {
+            wyhash16_words(u64::from_le_bytes(*key), 0)
+        } else {
+            minimizer_hash(key, 0)
+        }
     }
 
     /// Request the word that `lookup` reads first for this key.
@@ -555,7 +647,7 @@ impl BooPhf {
         if let Some(level) = self.levels.first()
             && level.hash_domain != 0
         {
-            let bucket = level.bucket_for_hash(minimizer_hash(key, 0) ^ 0xAAAAAAAA55555555);
+            let bucket = level.bucket_for_hash(self.hash(key) ^ 0xAAAAAAAA55555555);
             let word = (bucket >> 6) as usize;
             if let Some(word) = level.bitset.ranked_words.get(word) {
                 crate::util::prefetch(word);
@@ -570,7 +662,7 @@ impl BooPhf {
         let levels = self
             .levels
             .get(..self.nb_levels.saturating_sub(1).max(0) as usize)?;
-        let hash = minimizer_hash(key, 0);
+        let hash = self.hash(key);
         let seed = hash ^ 0xAAAAAAAA55555555;
         let rank = levels.first().and_then(|level| {
             if self.absolute_levels {
@@ -608,7 +700,7 @@ impl BooPhf {
     }
     #[inline(never)]
     fn lookup_impl<const COMPACT: bool, const ABSOLUTE: bool>(&self, key: &[u8; 8]) -> Option<u64> {
-        let base_hash = minimizer_hash(key, 0);
+        let base_hash = self.hash(key);
         let mut s0 = base_hash ^ 0xAAAAAAAA55555555;
         let mut s1 = base_hash ^ 0x33333333CCCCCCCC;
         let max_level = self.nb_levels.saturating_sub(1).max(0) as usize;
@@ -672,7 +764,7 @@ impl BooPhf {
                 .iter()
                 .zip(first.iter_mut().zip(second.iter_mut()))
             {
-                let base = minimizer_hash(&word.to_le_bytes(), 0);
+                let base = self.hash(&word.to_le_bytes());
                 *first = base ^ 0xAAAAAAAA55555555;
                 *second = base ^ 0x33333333CCCCCCCC;
             }
@@ -681,7 +773,7 @@ impl BooPhf {
             while to_hash != 0 {
                 let lane = to_hash.trailing_zeros() as usize;
                 to_hash &= to_hash - 1;
-                let base = minimizer_hash(&keys.words[lane].to_le_bytes(), 0);
+                let base = self.hash(&keys.words[lane].to_le_bytes());
                 first[lane] = base ^ 0xAAAAAAAA55555555;
                 second[lane] = base ^ 0x33333333CCCCCCCC;
             }
@@ -807,10 +899,10 @@ impl BooPhf {
         let max_level = self.nb_levels.saturating_sub(1);
         for i in 0..max_level {
             if i == 0 {
-                s0 = minimizer_hash(key, 0xAAAAAAAA55555555);
+                s0 = self.hash(key) ^ 0xAAAAAAAA55555555;
                 hash_raw = s0;
             } else if i == 1 {
-                s1 = minimizer_hash(key, 0x33333333CCCCCCCC);
+                s1 = self.hash(key) ^ 0x33333333CCCCCCCC;
                 hash_raw = s1;
             } else {
                 let next = xorshift_next(&mut s0, &mut s1);
@@ -864,13 +956,19 @@ impl BooPhf {
 }
 
 pub fn read_bitcontainer_values<R: Read>(reader: &mut R) -> Result<Vec<u32>> {
+    read_bitcontainer(reader, u64::MAX)
+}
+
+/// Read a set of numbers that takes at most `left` bytes.
+pub(crate) fn read_bitcontainer<R: Read>(reader: &mut R, left: u64) -> Result<Vec<u32>> {
     let set_bits = read_u64_le(reader)?;
     let flag = set_bits & FLAG_MASK;
     match flag {
         FLAG_PTR_BITMAP => {
-            let expected_sz = (set_bits >> SHIFT_MASK_BITS) as usize;
-            let mut buf = vec![0u8; expected_sz];
-            reader.read_exact(&mut buf)?;
+            let size = set_bits >> SHIFT_MASK_BITS;
+            fits(size, 1, left, "bytes of a bitmap")?;
+            let mut buf = Vec::new();
+            read_bytes(reader, size, &mut buf)?;
             let vals = deserialize_roaring_to_vec(&buf)
                 .ok_or_else(|| Error::InvalidFormat("invalid roaring bitmap".into()))?;
             Ok(vals)
@@ -902,55 +1000,37 @@ fn read_tinybitmap_values<R: Read>(reader: &mut R) -> Result<Vec<u32>> {
     for slot in buf.iter_mut().skip(1) {
         *slot = read_u16_le(reader)?;
     }
-    Ok(tinybitmap_iter_values(&buf))
+    tinybitmap_iter_values(&buf).ok_or_else(|| damaged("a bitmap"))
 }
 
-fn tinybitmap_iter_values(bmp: &[u16]) -> Vec<u32> {
-    let sz = (bmp[0] & TINY_SIZE_MASK) >> 3;
-    let mode = bmp[0] & TINY_MODE_MASK;
-    let card = bmp[1];
-    let offset = (bmp[2] as u32) << 16;
-    if card == 0 {
-        return Vec::new();
-    }
-    let mut out = Vec::with_capacity(card as usize);
-    if mode == TINY_BMP_MODE {
-        let mut i = 2usize;
-        while (i as u16) < sz && out.len() < card as usize {
-            i += 1;
-            let mut j = 0u32;
-            let mut e = bmp[i];
-            while e != 0 && out.len() < card as usize {
-                if (e & 1) != 0 {
-                    let val = offset | (((i - 3) as u32) << 4) | j;
-                    out.push(val);
-                }
-                e >>= 1;
-                j += 1;
+/// Three words come first: size and mode, the number of values (of words if
+/// they are runs) and the upper half of all values.
+fn tinybitmap_iter_values(bmp: &[u16]) -> Option<Vec<u32>> {
+    let (&[header, card, high], body) = bmp.split_first_chunk()?;
+    let (card, high) = (usize::from(card), u32::from(high) << 16);
+    let mut out = Vec::with_capacity(card);
+    match header & TINY_MODE_MASK {
+        TINY_BMP_MODE => {
+            for (start, &word) in (0u32..).step_by(16).zip(body) {
+                out.extend(
+                    (0..16)
+                        .filter(|bit| word >> bit & 1 != 0)
+                        .map(|bit| high | (start + bit)),
+                );
+            }
+            out.truncate(card);
+        }
+        TINY_LIST_MODE => {
+            out.extend(body.get(..card)?.iter().map(|&low| high | u32::from(low)));
+        }
+        TINY_RLE_MODE => {
+            for &[first, last] in body.get(..card)?.as_chunks::<2>().0 {
+                out.extend((first..=last).map(|low| high | u32::from(low)));
             }
         }
-    } else if mode == TINY_LIST_MODE {
-        for i in 0..card as usize {
-            out.push(offset | bmp[i + 3] as u32);
-        }
-    } else if mode == TINY_RLE_MODE {
-        let mut i = 3usize;
-        let mut j = 4usize;
-        let mut val = offset | bmp[i] as u32;
-        while i < (card as usize + 3) && out.len() < card as usize {
-            out.push(val);
-            val += 1;
-            if (val & 0xffff) > bmp[j] as u32 {
-                i += 2;
-                j += 2;
-                if i >= card as usize + 3 {
-                    break;
-                }
-                val = offset | bmp[i] as u32;
-            }
-        }
+        _ => return None,
     }
-    out
+    Some(out)
 }
 
 pub fn decode_pos_id(pos_id: u64) -> (u32, u32, bool) {

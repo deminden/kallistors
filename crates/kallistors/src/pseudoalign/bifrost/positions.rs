@@ -84,6 +84,14 @@ impl BitmapPositions {
             Self::Deltas { last, .. } => *last,
         }
     }
+    /// Whether the positions ascend and are all below `limit`.
+    pub(super) fn all_below(&self, limit: u64) -> bool {
+        let sorted = match self {
+            Self::Raw(values) => values.is_sorted(),
+            Self::Deltas { .. } => true,
+        };
+        sorted && self.last().is_none_or(|last| u64::from(last) < limit)
+    }
     pub(super) fn iter(&self) -> PositionIter<'_> {
         match self {
             Self::Raw(v) => PositionIter::Raw(v.iter()),

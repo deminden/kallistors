@@ -1,6 +1,8 @@
 //! Index loading and metadata assembly for each mapping mode.
 
 use super::*;
+use crate::index::bifrost::{encode_minimizer_rep, read_bitcontainer};
+use crate::index::layout::{self, RecordWidth, damaged, fits, read_bytes};
 
 pub(super) fn build_bifrost_index_with_positions_threaded_impl(
     path: &Path,
@@ -15,36 +17,35 @@ pub(super) fn build_bifrost_index_with_positions_threaded_impl(
     let file = File::open(path).map_err(|_| Error::MissingFile(path.to_path_buf()))?;
     let mut reader = BufReader::with_capacity(1 << 20, file);
 
-    let index_version = read_u64_le(&mut reader)?;
-    let dbg_size = read_u64_le(&mut reader)?;
-    let dbg_start = reader.stream_position()?;
+    let header = layout::read_header(&mut reader)?;
+    let (index_version, k, g) = (header.version, header.k, header.g);
     drop(_header_timing);
 
     let _graph_timing = timing::scoped(Stage::GraphDecode);
-    let file_format_version = read_u64_le(&mut reader)?;
-    let k = read_i32_le(&mut reader)?;
-    let g = read_i32_le(&mut reader)?;
-    let _ = file_format_version;
-
-    if k <= 0 || g <= 0 {
-        return Err(Error::InvalidFormat("invalid k/g".into()));
-    }
-    let k = k as usize;
-    let g = g as usize;
     if k > 32 || g > 32 {
         return Err(Error::UnsupportedFeature(
             "k/g > 32 not supported in Bifrost path".into(),
         ));
     }
 
-    let v_unitigs_sz = read_u64_le(&mut reader)? as usize;
+    let v_unitigs_sz = read_u64_le(&mut reader)?;
+    let mut left = header.graph_end.saturating_sub(reader.stream_position()?);
+    let v_unitigs_sz = fits(v_unitigs_sz, 8, left, "unitigs")?;
     let mut unitigs = Vec::with_capacity(if packed_graph { 0 } else { v_unitigs_sz });
+    // Every g-mer of the graph has a number.
+    let mut unitig_gmers = 0;
     let mut compressed_scratch = Vec::new();
     let mut packed_values = Vec::new();
     let mut packed_offsets = Vec::with_capacity(if packed_graph { v_unitigs_sz } else { 0 });
     let mut packed_lengths = Vec::with_capacity(if packed_graph { v_unitigs_sz } else { 0 });
     for _ in 0..v_unitigs_sz {
-        let len = read_u64_le(&mut reader)? as usize;
+        let len = read_u64_le(&mut reader)?;
+        left = left
+            .checked_sub(8)
+            .and_then(|left| left.checked_sub(len.div_ceil(4)))
+            .ok_or_else(|| damaged("a unitig ends after the graph"))?;
+        let len = len as usize;
+        unitig_gmers += minimizer_count(len, g) as u64;
         let data_sz = len.div_ceil(4);
         if packed_graph {
             packed_offsets.push(packed_values.len());
@@ -69,16 +70,18 @@ pub(super) fn build_bifrost_index_with_positions_threaded_impl(
             values: packed_values,
         }
     });
+    // Only its right width makes the k-mers and what follows them fit.
+    let mut width = layout::graph_width(&mut reader, header.graph_end, v_unitigs_sz as u64)?;
+    let record = width.unwrap_or(RecordWidth::Eight);
     let km_unitigs_sz = read_u64_le(&mut reader)? as usize;
     let mut km_unitigs = Vec::with_capacity(if packed_graph { 0 } else { km_unitigs_sz });
     let mut packed_km_words = Vec::with_capacity(if packed_graph { km_unitigs_sz } else { 0 });
     for _ in 0..km_unitigs_sz {
-        let mut buf = [0u8; 8];
-        reader.read_exact(&mut buf)?;
+        let word = record.read(&mut reader)?;
         if packed_graph {
-            packed_km_words.push(u64::from_le_bytes(buf));
+            packed_km_words.push(word);
         } else {
-            km_unitigs.push(decode_kmer(&buf, k));
+            km_unitigs.push(decode_kmer(&word.to_le_bytes(), k));
         }
     }
 
@@ -88,7 +91,7 @@ pub(super) fn build_bifrost_index_with_positions_threaded_impl(
     let mut h_kmer_map = (h_kmers_ccov_sz > 0)
         .then(|| HashMap::with_capacity_and_hasher(h_kmers_ccov_sz, KmerHash::default()));
     for id in 0..h_kmers_ccov_sz {
-        let word = read_u64_le(&mut reader)?;
+        let word = record.read(&mut reader)?;
         let fwd = word.checked_shr((64 - 2 * k) as u32).unwrap_or(0);
         let rev = crate::dna::reverse_complement_word(fwd, k);
         h_kmer_map
@@ -107,68 +110,47 @@ pub(super) fn build_bifrost_index_with_positions_threaded_impl(
     let _v_unitigs_sz2 = read_u64_le(&mut reader)?;
     let _km_unitigs_sz2 = read_u64_le(&mut reader)?;
     let _h_kmers_sz2 = read_u64_le(&mut reader)?;
-    let hmap_min_unitigs_sz = read_u64_le(&mut reader)? as usize;
+    let hmap_min_unitigs_sz = read_u64_le(&mut reader)?;
 
-    let nb_bmp_unitigs = read_u64_le(&mut reader)? as usize;
-    let mut bmp_unitigs = Vec::with_capacity(nb_bmp_unitigs);
-    for _ in 0..nb_bmp_unitigs {
-        bmp_unitigs.push(BitmapPositions::new(
-            read_bitcontainer_values(&mut reader)?,
-            packed_graph,
-        ));
-    }
-
-    let nb_bmp_km = read_u64_le(&mut reader)? as usize;
-    let mut bmp_km = Vec::with_capacity(nb_bmp_km);
-    for _ in 0..nb_bmp_km {
-        bmp_km.push(BitmapPositions::new(
-            read_bitcontainer_values(&mut reader)?,
-            false,
-        ));
-    }
-
-    let nb_special_minz = read_u64_le(&mut reader)? as usize;
-    let nb_bmp_special = (nb_special_minz >> 32) + 1;
-    let mut abundant = HashSet::new();
-    let mut overcrowded = HashSet::new();
-    for _ in 0..nb_bmp_special {
-        for id in read_bitcontainer_values(&mut reader)? {
-            abundant.insert(id as usize);
-        }
-    }
-    for _ in 0..nb_bmp_special {
-        for id in read_bitcontainer_values(&mut reader)? {
-            overcrowded.insert(id as usize);
-        }
-    }
-
-    let mut special_minz = Vec::with_capacity(nb_special_minz);
-    for i in 0..nb_special_minz {
-        let minz = read_u64_le(&mut reader)?;
-        let is_abundant = abundant.contains(&i);
-        let is_overcrowded = overcrowded.contains(&i);
-        let pos_id = if is_abundant || is_overcrowded {
-            let mut id = 0xffff_ffff_0000_0000 | if is_overcrowded { 0x8000_0000 } else { 0 };
-            if is_abundant {
-                let count = read_u32_le(&mut reader)? as u64;
-                id |= count;
-            }
-            id
-        } else {
-            read_u64_le(&mut reader)?
+    let read_bitmaps = |reader: &mut BufReader<File>, limit: u64, compact: bool| {
+        let room = |reader: &mut BufReader<File>| -> Result<u64> {
+            Ok(header.graph_end.saturating_sub(reader.stream_position()?))
         };
-        special_minz.push((minz, pos_id));
-    }
+        let count = read_u64_le(reader)?;
+        let count = fits(count, 8, room(reader)?, "bitmaps")?;
+        let mut bitmaps = Vec::with_capacity(count);
+        for part in 0..count as u64 {
+            let left = room(reader)?;
+            let bitmap = BitmapPositions::new(read_bitcontainer(reader, left)?, compact);
+            if !bitmap.all_below(limit.saturating_sub(part << 32)) {
+                return Err(damaged("minimizer positions"));
+            }
+            bitmaps.push(bitmap);
+        }
+        Ok(bitmaps)
+    };
+    let kmer_gmers = minimizer_count(k, g) as u64;
+    let mut bmp_unitigs = read_bitmaps(&mut reader, unitig_gmers, packed_graph)?;
+    let mut bmp_km = read_bitmaps(&mut reader, km_unitigs_sz as u64 * kmer_gmers, false)?;
+    let mut special_minz =
+        layout::read_special_minimizers(&mut reader, header.graph_end, &mut width)?;
+    reader.seek(SeekFrom::Start(header.graph_end))?;
 
-    drop(abundant);
-    drop(overcrowded);
-    reader.seek(SeekFrom::Start(dbg_start + dbg_size))?;
-
-    let mphf_size = read_u64_le(&mut reader)? as usize;
-    let mut mphf_buf = vec![0u8; mphf_size];
+    let mphf_size = read_u64_le(&mut reader)?;
+    let left = header.file_end.saturating_sub(reader.stream_position()?);
+    let mut mphf_buf = vec![0u8; fits(mphf_size, 1, left, "bytes of the hash function")?];
     reader.read_exact(&mut mphf_buf)?;
-    let mut mphf_cur = std::io::Cursor::new(mphf_buf.as_slice());
-    let mut mphf = BooPhf::load(&mut mphf_cur)?;
+    let mut mphf = BooPhf::load_section(&mut mphf_buf.as_slice(), mphf_size, &mut width)?;
+    if mphf.size() > hmap_min_unitigs_sz {
+        return Err(damaged("the number of its minimizers"));
+    }
+    // Each bucket belongs to a minimizer of the graph.
+    let hmap_min_unitigs_sz = fits(
+        hmap_min_unitigs_sz,
+        1,
+        unitig_gmers + (km_unitigs_sz + h_kmers_ccov_sz) as u64 * kmer_gmers,
+        "minimizers",
+    )?;
     if packed_graph || (!store_ec_blocks && !load_positional_info) {
         mphf.release_redundant_rank_storage();
     }
@@ -176,15 +158,17 @@ pub(super) fn build_bifrost_index_with_positions_threaded_impl(
 
     let dlist_size = read_u64_le(&mut reader)?;
     let _dlist_overhang = read_u64_le(&mut reader)?;
+    let nodes = (v_unitigs_sz + km_unitigs_sz + h_kmers_ccov_sz) as u64;
+    layout::dlist_width(&mut reader, header.file_end, dlist_size, nodes, &mut width)?;
+    let sample = sample_minimizers(&bmp_unitigs, packed_bases.as_ref(), &unitigs, g);
+    let record = layout::settle_hash(&mut mphf, width, &sample)?;
     let mut dlist = if dlist_size > 0 {
         HashSet::with_capacity_and_hasher(dlist_size as usize, KmerHash::default())
     } else {
         HashSet::default()
     };
     for _ in 0..dlist_size {
-        let mut buf = [0u8; 8];
-        reader.read_exact(&mut buf)?;
-        let seq = decode_kmer(&buf, k);
+        let seq = decode_kmer(&record.read(&mut reader)?.to_le_bytes(), k);
         if let Some((fwd, rev)) = encode_kmer_pair(&seq) {
             dlist.insert(fwd.min(rev));
         }
@@ -633,6 +617,43 @@ pub(super) fn build_bifrost_index_with_positions_threaded_impl(
     })
 }
 
+/// The first minimizers of a graph, enough to recognize how they are hashed.
+fn sample_minimizers(
+    bitmaps: &[BitmapPositions],
+    packed: Option<&EncodedBaseStore>,
+    unitigs: &[Vec<u8>],
+    g: usize,
+) -> Vec<[u8; 8]> {
+    const SAMPLE: usize = 4096;
+    let len = |id: usize| match packed {
+        Some(bases) => bases.len(id),
+        None => unitigs.get(id).map(Vec::len),
+    };
+    let (mut id, mut start) = (0, 0);
+    let mut sample = Vec::new();
+    for position in bitmaps.iter().take(1).flat_map(BitmapPositions::iter) {
+        let position = position as usize;
+        while let Some(gmers) = len(id).map(|len| minimizer_count(len, g))
+            && position >= start + gmers
+        {
+            start += gmers;
+            id += 1;
+        }
+        let key = match packed {
+            Some(bases) => bases.minimizer_at(id, position - start, g),
+            None => unitigs
+                .get(id)
+                .and_then(|unitig| unitig.get(position - start..position - start + g))
+                .and_then(encode_minimizer_rep),
+        };
+        sample.extend(key);
+        if sample.len() == SAMPLE {
+            break;
+        }
+    }
+    sample
+}
+
 /// Read the transcript table, leaving the names for later when nothing needs them.
 pub(super) fn read_deferred_onlist(
     reader: &mut BufReader<File>,
@@ -682,8 +703,7 @@ pub(super) fn with_buffered_node<R: BufRead, T>(
         reader.consume(size);
         result
     } else {
-        scratch.resize(size, 0);
-        reader.read_exact(scratch)?;
+        read_bytes(reader, size as u64, scratch)?;
         parse(scratch)
     }
 }

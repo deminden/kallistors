@@ -309,8 +309,7 @@ impl FlatEcIndex {
             self.push_serialized_node(&available[..size])?;
             reader.consume(size);
         } else {
-            scratch.resize(size, 0);
-            reader.read_exact(scratch)?;
+            crate::index::layout::read_bytes(reader, size as u64, scratch)?;
             self.push_serialized_node(scratch)?;
         }
         Ok(())

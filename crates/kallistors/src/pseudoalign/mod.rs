@@ -8,10 +8,11 @@ use std::sync::OnceLock;
 
 use boomphf::Mphf;
 
-use io::{read_u32_le, read_u64_le};
+use io::read_u32_le;
 
 use crate::bias::BiasCounts;
-use crate::index::{parse_graph_section, read_block_array_blocks};
+use crate::index::layout::{Survey, read_bytes};
+use crate::index::read_block_array_blocks;
 use crate::{Error, Result};
 
 mod bias;
@@ -95,7 +96,6 @@ pub use threaded::{
 };
 pub(super) use utils::add_ec_count;
 
-const KMER_BYTES_CANDIDATES: [usize; 4] = [8, 16, 24, 32];
 const BATCH_SIZE: usize = 12_000;
 pub const MAX_FRAG_LEN: i64 = 1000;
 static RESET_ALL_CACHES_PER_READ: OnceLock<bool> = OnceLock::new();
@@ -607,61 +607,21 @@ pub fn build_kmer_ec_index(path: &Path) -> Result<KmerEcIndex> {
     let file = File::open(path).map_err(|_| Error::MissingFile(path.to_path_buf()))?;
     let mut reader = BufReader::new(file);
 
-    let _index_version = read_u64_le(&mut reader)?;
-    let dbg_size = read_u64_le(&mut reader)?;
-
-    let mut k: Option<u32> = None;
-    let mut kmer_bytes: Option<usize> = None;
-
-    let (sequences, abundant_base) = if dbg_size > 0 {
-        let dbg_start = reader.stream_position()?;
-        let meta = parse_graph_section(&mut reader, dbg_start, dbg_size, &KMER_BYTES_CANDIDATES)?;
-        k = Some(meta.k);
-        kmer_bytes = Some(meta.kmer_bytes);
-
-        reader.seek(SeekFrom::Start(dbg_start))?;
-        let seqs = bifrost::read_unitig_sequences(
-            &mut reader,
-            dbg_start,
-            dbg_size,
-            meta.k,
-            meta.kmer_bytes,
-        )?;
-        reader.seek(SeekFrom::Start(dbg_start + dbg_size))?;
-
-        let mphf_size = read_u64_le(&mut reader)?;
-        reader.seek(SeekFrom::Current(mphf_size as i64))?;
-        seqs
-    } else {
-        (Vec::new(), 0)
-    };
-
-    let dlist_size = read_u64_le(&mut reader)?;
-    let _dlist_overhang = read_u64_le(&mut reader)?;
-    let kmer_bytes =
-        kmer_bytes.ok_or_else(|| Error::InvalidFormat("missing k-mer width".into()))?;
-    let dlist_skip = dlist_size
-        .checked_mul(kmer_bytes as u64)
-        .ok_or_else(|| Error::InvalidFormat("d-list size overflow".into()))?;
-    reader.seek(SeekFrom::Current(dlist_skip as i64))?;
-
-    let node_count = read_u64_le(&mut reader)?;
-    let k = k.ok_or_else(|| Error::InvalidFormat("missing k-mer length".into()))? as usize;
+    let survey = Survey::read(&mut reader)?;
+    let k = survey.k;
     if k > 32 {
         return Err(Error::UnsupportedFeature(
             "k-mer length > 32 not supported in MPHF path".into(),
         ));
     }
-
-    if sequences.len() != node_count as usize {
-        return Err(Error::InvalidFormat(
-            "unitig and node counts mismatch".into(),
-        ));
-    }
+    let abundant_base = (survey.unitigs + survey.km_unitigs) as usize;
+    let sequences = bifrost::read_unitig_sequences(&mut reader, &survey)?;
+    reader.seek(SeekFrom::Start(survey.nodes_start + 8))?;
 
     let mut map: HashMap<u64, Vec<u32>> = HashMap::new();
 
     let mut node_kmer = vec![0; k];
+    let mut buf = Vec::new();
     for (idx, graph_seq) in sequences.iter().enumerate() {
         let seq = if idx >= abundant_base {
             reader.read_exact(&mut node_kmer)?;
@@ -670,9 +630,8 @@ pub fn build_kmer_ec_index(path: &Path) -> Result<KmerEcIndex> {
             reader.seek(SeekFrom::Current(k as i64))?;
             graph_seq.as_slice()
         };
-        let node_size = read_u32_le(&mut reader)? as usize;
-        let mut buf = vec![0u8; node_size];
-        reader.read_exact(&mut buf)?;
+        let node_size = read_u32_le(&mut reader)?;
+        read_bytes(&mut reader, node_size.into(), &mut buf)?;
 
         let mut cur = std::io::Cursor::new(buf.as_slice());
         let _node_id = read_u32_le(&mut cur)?;
@@ -709,7 +668,7 @@ pub fn build_kmer_ec_index(path: &Path) -> Result<KmerEcIndex> {
         ecs[idx] = ec;
     }
 
-    let onlist = read_onlist(&mut reader, dlist_size)?;
+    let onlist = read_onlist(&mut reader, survey.dlist)?;
 
     Ok(KmerEcIndex {
         k,

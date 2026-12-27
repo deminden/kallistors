@@ -189,6 +189,12 @@ fn check_input(input: &EcCountsInput, num_trans: usize) -> Result<()> {
             "EC list and counts length mismatch".into(),
         ));
     }
+    let named = input.ec_list.classes.iter().flatten().max();
+    if named.is_some_and(|&id| id as usize >= num_trans) {
+        return Err(Error::InvalidFormat(
+            "an equivalence class has a transcript that the index lacks".into(),
+        ));
+    }
     Ok(())
 }
 

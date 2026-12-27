@@ -18,6 +18,10 @@ pub fn run(index_path: &Path) -> Result<()> {
     if let Some(kmers) = index.kmers {
         println!("kmers: {}", kmers);
     }
+    println!(
+        "kmer_record_bytes: {}",
+        kallistors::index::record_bytes(index_path)?
+    );
     println!("transcripts: {}", index.transcripts.len());
     println!("total_length: {}", total_len);
     Ok(())

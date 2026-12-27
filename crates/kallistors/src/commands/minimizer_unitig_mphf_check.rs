@@ -1,111 +1,28 @@
-use super::raw_index::{decode_compressed_sequence, read_i32_le, read_u64_le};
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom, Write};
+use std::io::Write;
 use std::path::PathBuf;
 
 use anyhow::{Result, anyhow};
 
-use kallistors::index::bifrost::{BooPhf, encode_minimizer_rep, read_bitcontainer_values};
+use kallistors::index::MinimizerIndex;
+use kallistors::index::bifrost::encode_minimizer_rep;
 
 pub fn run(index: PathBuf, unitigs: PathBuf, out: Option<PathBuf>) -> Result<()> {
     let unitig_ids = load_unitig_list(&unitigs)?;
-    let file = File::open(&index)?;
-    let mut reader = BufReader::new(file);
-
-    let _index_version = read_u64_le(&mut reader)?;
-    let dbg_size = read_u64_le(&mut reader)?;
-    let dbg_start = reader.stream_position()?;
-    let _file_format_version = read_u64_le(&mut reader)?;
-    let _k = read_i32_le(&mut reader)? as usize;
-    let g = read_i32_le(&mut reader)? as usize;
-
-    let v_unitigs_sz = read_u64_le(&mut reader)? as usize;
-    let mut unitigs_seq = Vec::with_capacity(v_unitigs_sz);
-    for _ in 0..v_unitigs_sz {
-        let len = read_u64_le(&mut reader)? as usize;
-        let data_sz = len.div_ceil(4);
-        let mut data = vec![0u8; data_sz];
-        reader.read_exact(&mut data)?;
-        unitigs_seq.push(decode_compressed_sequence(&data, len));
-    }
-
-    let km_unitigs_sz = read_u64_le(&mut reader)? as usize;
-    for _ in 0..km_unitigs_sz {
-        let mut buf = vec![0u8; 8];
-        reader.read_exact(&mut buf)?;
-    }
-
-    let h_kmers_ccov_sz = read_u64_le(&mut reader)? as usize;
-    for _ in 0..h_kmers_ccov_sz {
-        let mut buf = vec![0u8; 8];
-        reader.read_exact(&mut buf)?;
-    }
-
-    let _bfg_header = read_u64_le(&mut reader)?;
-    let _checksum = read_u64_le(&mut reader)?;
-    let _v_unitigs_sz2 = read_u64_le(&mut reader)?;
-    let _km_unitigs_sz2 = read_u64_le(&mut reader)?;
-    let _h_kmers_sz2 = read_u64_le(&mut reader)?;
-    let _hmap_min_unitigs_sz = read_u64_le(&mut reader)?;
-
-    let nb_bmp_unitigs = read_u64_le(&mut reader)? as usize;
-    let mut bmp_unitigs = Vec::with_capacity(nb_bmp_unitigs);
-    for _ in 0..nb_bmp_unitigs {
-        bmp_unitigs.push(read_bitcontainer_values(&mut reader)?);
-    }
-
-    let nb_bmp_km = read_u64_le(&mut reader)? as usize;
-    for _ in 0..nb_bmp_km {
-        let _ = read_bitcontainer_values(&mut reader)?;
-    }
-
-    reader.seek(SeekFrom::Start(dbg_start + dbg_size))?;
-    let mphf_size = read_u64_le(&mut reader)? as usize;
-    let mut mphf_buf = vec![0u8; mphf_size];
-    reader.read_exact(&mut mphf_buf)?;
-    let mut mphf_cur = std::io::Cursor::new(mphf_buf.as_slice());
-    let mphf = BooPhf::load(&mut mphf_cur)?;
-
-    let mut prefix = Vec::with_capacity(unitigs_seq.len());
-    let mut acc = 0u64;
-    for seq in &unitigs_seq {
-        let count = seq.len().saturating_sub(g) + 1;
-        acc += count as u64;
-        prefix.push(acc);
-    }
+    let index = MinimizerIndex::load(&index)?;
+    let (g, mphf) = (index.g, &index.mphf);
 
     let mut counts: HashMap<[u8; 8], usize> = HashMap::new();
     let mut total_positions = 0usize;
-    for (i, bitmap) in bmp_unitigs.iter().enumerate() {
-        let base = (i as u64) << 32;
-        for &pos_bmp in bitmap {
-            let pos = base + pos_bmp as u64;
-            let unitig_id = match prefix.binary_search(&(pos + 1)) {
-                Ok(idx) => idx,
-                Err(idx) => idx,
-            };
-            if !unitig_ids.contains(&unitig_id) {
-                continue;
-            }
-            let prev = if unitig_id == 0 {
-                0
-            } else {
-                prefix[unitig_id - 1]
-            };
-            let rel = (pos - prev) as usize;
-            let unitig = &unitigs_seq[unitig_id];
-            if rel + g > unitig.len() {
-                continue;
-            }
-            let slice = &unitig[rel..rel + g];
-            let Some(rep) = encode_minimizer_rep(slice) else {
-                continue;
-            };
+    index.for_each_unitig_minimizer(|unitig, _, gmer| {
+        if unitig_ids.contains(&unitig)
+            && let Some(rep) = encode_minimizer_rep(gmer)
+        {
             *counts.entry(rep).or_insert(0) += 1;
             total_positions += 1;
         }
-    }
+    });
 
     let mut rows: Vec<([u8; 8], usize, bool)> = Vec::new();
     for (rep, count) in counts {

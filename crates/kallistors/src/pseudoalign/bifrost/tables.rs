@@ -12,6 +12,7 @@
 use super::block_annotations::{BlockRoom, BlockRooms, MOST_ROOM, room_code};
 use super::ec_storage::{CompactEcBlock, FlatEcBlocks};
 use super::*;
+use crate::index::layout;
 use crate::pseudoalign::core::{
     FilterBlock, KmerFilter, block_rooms, graph_kmers, packed_lists_allowed,
 };
@@ -22,6 +23,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 const MAGIC: u64 = u64::from_le_bytes(*b"klstab07");
+/// Tables of an index with records of 16 bytes. Versions before 0.9.1 could
+/// write wrong tables for one, with the other mark.
+const MAGIC_WIDE: u64 = u64::from_le_bytes(*b"klstab7w");
 /// Ordinary nodes decoded per task when positions are needed.
 const TASK: usize = 1 << 12;
 const PIECE: usize = 4 << 20;
@@ -34,7 +38,7 @@ unsafe impl Plain for Node {}
 // SAFETY: a u32 and two u16.
 unsafe impl Plain for BlockRoom {}
 // SAFETY: eight u64.
-unsafe impl Plain for Layout {}
+unsafe impl Plain for Sizes {}
 
 fn bytes_of<T: Plain>(values: &[T]) -> &[u8] {
     // SAFETY: `Plain` values have no padding, so all their bytes are set.
@@ -44,7 +48,7 @@ fn bytes_of<T: Plain>(values: &[T]) -> &[u8] {
 /// Where parts of the index lie, and sizes the arrays do not tell.
 #[derive(Clone, Copy)]
 #[repr(C)]
-struct Layout {
+struct Sizes {
     index_size: u64,
     index_hash: u64,
     /// After the ordinary unitigs.
@@ -59,7 +63,7 @@ struct Layout {
     /// stored as well.
     lists: u64,
 }
-const LAYOUT_WORDS: usize = std::mem::size_of::<Layout>() / 8;
+const LAYOUT_WORDS: usize = std::mem::size_of::<Sizes>() / 8;
 
 const ARRAYS: usize = 13;
 const HEADER: usize = 1 + LAYOUT_WORDS + ARRAYS;
@@ -119,36 +123,18 @@ fn fingerprint(index: &mut File) -> Result<(u64, u64)> {
 }
 
 /// Find the parts of an index and the first node record of every task.
-fn survey(path: &Path) -> Result<(Layout, Vec<u64>)> {
+fn survey(path: &Path) -> Result<(Sizes, Vec<u64>)> {
     let mut file = File::open(path).map_err(|_| Error::MissingFile(path.to_path_buf()))?;
     let (index_size, index_hash) = fingerprint(&mut file)?;
     let mut reader = BufReader::with_capacity(1 << 20, file);
     reader.seek(SeekFrom::Start(0))?;
-    let _version = read_u64_le(&mut reader)?;
-    let graph_size = read_u64_le(&mut reader)?;
-    let graph = reader.stream_position()?;
-    let _format = read_u64_le(&mut reader)?;
-    let k = i64::from(read_i32_le(&mut reader)?);
-    let _g = read_i32_le(&mut reader)?;
-    let unitigs = read_u64_le(&mut reader)?;
-    let mut kmers = 0;
-    for _ in 0..unitigs {
-        let len = read_u64_le(&mut reader)?;
-        kmers += len.saturating_sub(K as u64 - 1) as usize;
-        reader.seek_relative(len.div_ceil(4) as i64)?;
-    }
-    if k != K as i64 || kmers > MAX_KMERS {
+    let survey = Survey::read(&mut reader)?;
+    if survey.k != K || survey.kmers - survey.km_unitigs - survey.abundant > MAX_KMERS as u64 {
         return Err(unsupported());
     }
-    let km_unitigs = reader.stream_position()?;
-    let ordinary = unitigs + read_u64_le(&mut reader)?;
-    reader.seek(SeekFrom::Start(graph + graph_size))?;
-    let mphf = read_u64_le(&mut reader)?;
-    reader.seek_relative(mphf as i64)?;
-    let dlist = read_u64_le(&mut reader)?;
-    let _overhang = read_u64_le(&mut reader)?;
-    reader.seek_relative(dlist as i64 * 8)?;
-    let nodes = read_u64_le(&mut reader)?;
+    let (k, nodes) = (K as i64, survey.nodes());
+    let (unitigs, km_unitigs) = (survey.unitigs, survey.km_start);
+    let ordinary = unitigs + survey.km_unitigs;
     let mut tasks = Vec::new();
     let mut abundant = reader.stream_position()?;
     for node in 0..nodes {
@@ -167,7 +153,7 @@ fn survey(path: &Path) -> Result<(Layout, Vec<u64>)> {
         abundant = onlist;
     }
     tasks.push(abundant);
-    let layout = Layout {
+    let sizes = Sizes {
         index_size,
         index_hash,
         km_unitigs,
@@ -178,7 +164,7 @@ fn survey(path: &Path) -> Result<(Layout, Vec<u64>)> {
         filter_partition: 0,
         lists: 0,
     };
-    Ok((layout, tasks))
+    Ok((sizes, tasks))
 }
 
 /// Pack the lists of all blocks and store equal ones once.
@@ -215,7 +201,7 @@ pub fn write_index_tables(path: &Path, threads: usize) -> Result<u64> {
         return Err(unsupported());
     }
     // Refuses most indexes that cannot have tables before they are loaded.
-    let (mut layout, tasks) = survey(path)?;
+    let (mut sizes, tasks) = survey(path)?;
     let mut index = build_bifrost_index_with_positions_threaded_impl(
         path,
         true,
@@ -279,14 +265,14 @@ pub fn write_index_tables(path: &Path, threads: usize) -> Result<u64> {
     let all_on = index.onlist.as_deref();
     let all_on =
         all_on.is_none_or(|on| on.len() == index.transcript_lengths.len() && !on.contains(&false));
-    layout.lists = u64::from(all_on && index.dlist.is_none());
-    let rooms = read_rooms(path, &index, &tasks, layout.onlist, threads)?;
-    if layout.lists == 1 && rooms.is_some() {
-        layout.lists = 2;
+    sizes.lists = u64::from(all_on && index.dlist.is_none());
+    let rooms = read_rooms(path, &index, &tasks, sizes.onlist, threads)?;
+    if sizes.lists == 1 && rooms.is_some() {
+        sizes.lists = 2;
     }
     let rooms = rooms.unwrap_or_default();
     let (blocks, partition) = filter.parts();
-    layout.filter_partition = partition as u64;
+    sizes.filter_partition = partition as u64;
     let arrays: [&[u8]; ARRAYS] = [
         bytes_of(&tasks),
         bytes_of(&nodes),
@@ -304,7 +290,11 @@ pub fn write_index_tables(path: &Path, threads: usize) -> Result<u64> {
     ];
     let target = index_tables_path(path);
     let partial = target.with_extension("tables.partial");
-    let size = write_arrays(&partial, layout, &arrays)
+    let mark = match index.mphf.key_width() {
+        RecordWidth::Eight => MAGIC,
+        RecordWidth::Sixteen => MAGIC_WIDE,
+    };
+    let size = write_arrays(&partial, mark, sizes, &arrays)
         .and_then(|size| std::fs::rename(&partial, &target).map(|()| size));
     if size.is_err() {
         // For example without space for all of it.
@@ -314,10 +304,15 @@ pub fn write_index_tables(path: &Path, threads: usize) -> Result<u64> {
 }
 
 /// Write the header and the arrays; returns the size of the file.
-fn write_arrays(path: &Path, layout: Layout, arrays: &[&[u8]; ARRAYS]) -> std::io::Result<u64> {
+fn write_arrays(
+    path: &Path,
+    mark: u64,
+    sizes: Sizes,
+    arrays: &[&[u8]; ARRAYS],
+) -> std::io::Result<u64> {
     let mut out = std::io::BufWriter::with_capacity(1 << 20, File::create(path)?);
-    out.write_all(&MAGIC.to_le_bytes())?;
-    out.write_all(bytes_of(&[layout]))?;
+    out.write_all(&mark.to_le_bytes())?;
+    out.write_all(bytes_of(&[sizes]))?;
     for array in arrays {
         out.write_all(&(array.len() as u64).to_le_bytes())?;
     }
@@ -502,7 +497,7 @@ pub fn load_with_tables(
     tables.read_exact(&mut header)?;
     let words = header.as_chunks::<8>().0;
     let word = |i: usize| u64::from_le_bytes(words[i]);
-    let layout = Layout {
+    let sizes = Sizes {
         index_size: word(1),
         index_hash: word(2),
         km_unitigs: word(3),
@@ -514,13 +509,30 @@ pub fn load_with_tables(
         lists: word(9),
     };
     let mut file = File::open(path).map_err(|_| Error::MissingFile(path.to_path_buf()))?;
-    if word(0) != MAGIC || fingerprint(&mut file)? != (layout.index_size, layout.index_hash) {
+    let wide = word(0) == MAGIC_WIDE;
+    if !(wide || word(0) == MAGIC)
+        || fingerprint(&mut file)? != (sizes.index_size, sizes.index_hash)
+    {
         eprintln!(
             "[index] {} was made for another index or version and is not used",
             tables_path.display()
         );
         return Ok(None);
     }
+    let mut reader = BufReader::with_capacity(1 << 20, file);
+    let header = layout::read_header(&mut reader)?;
+    reader.seek(SeekFrom::Start(sizes.km_unitigs))?;
+    let shown = layout::graph_width(&mut reader, header.graph_end, sizes.unitigs)?;
+    let record = if wide {
+        RecordWidth::Sixteen
+    } else {
+        RecordWidth::Eight
+    };
+    let mut width = Some(record);
+    if shown.is_some_and(|shown| shown != record) {
+        return Err(invalid("k-mer records"));
+    }
+
     let mut at = HEADER as u64 * 8;
     let places: Vec<_> = (0..ARRAYS)
         .map(|i| {
@@ -544,13 +556,13 @@ pub fn load_with_tables(
 
     let mut places = Places(places.into_iter().skip(1).collect::<Vec<_>>().into_iter());
     let rooms = match fragment_length {
-        Some(length) => layout.lists == 2 && i64::from(length) <= MOST_ROOM,
+        Some(length) => sizes.lists == 2 && i64::from(length) <= MOST_ROOM,
         None => false,
     };
     let flat = packed_lists_allowed(options)
         && match fragment_length {
             Some(_) => rooms,
-            None => layout.lists != 0,
+            None => sizes.lists != 0,
         };
     let stranded = options.strand_specific.is_some();
     let mut nodes = places.take::<Node>(true)?;
@@ -580,17 +592,10 @@ pub fn load_with_tables(
     split(&mut pieces, &mut room_values);
     let pieces = Mutex::new(pieces);
 
-    let mut reader = BufReader::with_capacity(1 << 20, file);
-    reader.seek(SeekFrom::Start(0))?;
-    let index_version = read_u64_le(&mut reader)?;
-    let graph_size = read_u64_le(&mut reader)?;
-    let graph = reader.stream_position()?;
-    let _format = read_u64_le(&mut reader)?;
-    let (k, g) = (read_i32_le(&mut reader)?, read_i32_le(&mut reader)?);
-    if !(1..=32).contains(&k) || !(1..=32).contains(&g) {
+    let (index_version, k, g) = (header.version, header.k, header.g);
+    if k > 32 || g > 32 {
         return Err(Error::InvalidFormat("invalid k/g".into()));
     }
-    let (k, g) = (k as usize, g as usize);
 
     let next_task = AtomicUsize::new(0);
     let decoded: Mutex<Vec<(usize, OwnedEcBlocks)>> = Mutex::new(Vec::new());
@@ -629,30 +634,36 @@ pub fn load_with_tables(
         Option<HashSet<u64, KmerHash>>,
     );
     let mut rest = || -> Result<Rest> {
-        reader.seek(SeekFrom::Start(layout.km_unitigs))?;
+        reader.seek(SeekFrom::Start(sizes.km_unitigs))?;
         let km_unitigs = read_u64_le(&mut reader)?;
         let km_words = (0..km_unitigs)
-            .map(|_| read_u64_le(&mut reader))
+            .map(|_| record.read(&mut reader))
             .collect::<Result<_>>()?;
         let abundant = read_u64_le(&mut reader)?;
         let h_words = (0..abundant)
-            .map(|_| read_u64_le(&mut reader))
+            .map(|_| record.read(&mut reader))
             .collect::<Result<_>>()?;
-        if layout.nodes != layout.unitigs + km_unitigs + abundant {
+        if sizes.nodes != sizes.unitigs + km_unitigs + abundant {
             return Err(invalid("node count"));
         }
-        reader.seek(SeekFrom::Start(graph + graph_size))?;
+        reader.seek(SeekFrom::Start(header.graph_end))?;
         let mphf_size = read_u64_le(&mut reader)?;
         let mphf_end = reader.stream_position()? + mphf_size;
-        let mut mphf = BooPhf::load(&mut reader)?;
+        let mut mphf = BooPhf::load_section(&mut reader, mphf_size, &mut width)?;
         mphf.release_redundant_rank_storage();
         reader.seek(SeekFrom::Start(mphf_end))?;
         let dlist_size = read_u64_le(&mut reader)?;
         let _overhang = read_u64_le(&mut reader)?;
+        layout::dlist_width(
+            &mut reader,
+            header.file_end,
+            dlist_size,
+            sizes.nodes,
+            &mut width,
+        )?;
         let mut dlist = HashSet::with_capacity_and_hasher(dlist_size as usize, KmerHash::default());
         for _ in 0..dlist_size {
-            let mut bytes = [0u8; 8];
-            reader.read_exact(&mut bytes)?;
+            let bytes = record.read(&mut reader)?.to_le_bytes();
             if let Some((forward, reverse)) = encode_kmer_pair(&decode_kmer(&bytes, k)) {
                 dlist.insert(forward.min(reverse));
             }
@@ -679,8 +690,20 @@ pub fn load_with_tables(
         (read, rest)
     });
     read?;
-    let (km_words, mut h_words, mphf, dlist_size, dlist) = rest?;
-    let abundant_base = layout.nodes as usize - h_words.len();
+    let (km_words, mut h_words, mut mphf, dlist_size, dlist) = rest?;
+    // Without k-mers to show their width, earlier versions took 16 bytes for 8
+    // and lost some minimizers.
+    if !wide && shown.is_none() {
+        if crate::index::unshown_width(path, &mut mphf)? != record {
+            eprintln!(
+                "[index] {} was made by a version that misread this index and is not used",
+                tables_path.display()
+            );
+            return Ok(None);
+        }
+        mphf.set_key_width(record);
+    }
+    let abundant_base = sizes.nodes as usize - h_words.len();
     let mut h_kmer_map = (!h_words.is_empty())
         .then(|| HashMap::with_capacity_and_hasher(h_words.len(), KmerHash::default()));
     if let Some(map) = &mut h_kmer_map {
@@ -694,14 +717,14 @@ pub fn load_with_tables(
         .into_inner()
         .map_err(|_| invalid("node reader panicked"))?;
     decoded.sort_unstable_by_key(|(task, _)| *task);
-    let mut blocks = EcBlocksBuilder::new(if flat { 0 } else { layout.nodes as usize });
+    let mut blocks = EcBlocksBuilder::new(if flat { 0 } else { sizes.nodes as usize });
     for (_, part) in decoded {
         blocks.append_finished(part)?;
     }
     if let Some(map) = &mut h_kmer_map {
-        reader.seek(SeekFrom::Start(layout.abundant))?;
+        reader.seek(SeekFrom::Start(sizes.abundant))?;
         let (mut kmer, mut scratch) = (vec![0; k], Vec::new());
-        for node in abundant_base..layout.nodes as usize {
+        for node in abundant_base..sizes.nodes as usize {
             reader.read_exact(&mut kmer)?;
             associate_abundant_word(&mut h_words, map, abundant_base, node, &kmer)?;
             let size = read_u32_le(&mut reader)? as usize;
@@ -736,19 +759,19 @@ pub fn load_with_tables(
     }
     let encoded_unitigs = EncodedUnitigs {
         unitig_bases: EncodedBaseStore {
-            metadata: SequenceMetadata::Nodes(nodes, layout.unitigs as usize),
+            metadata: SequenceMetadata::Nodes(nodes, sizes.unitigs as usize),
             values: bases.1,
         },
         km_bases: EncodedBaseStore::from_fixed_words(km_words, k),
         g,
     };
     let selective_fallback_kmers = SelectiveFallbackKmerIndex::build_packed(
-        layout.unitigs as usize,
+        sizes.unitigs as usize,
         &encoded_unitigs.km_bases,
         &h_words,
         k,
     );
-    reader.seek(SeekFrom::Start(layout.onlist))?;
+    reader.seek(SeekFrom::Start(sizes.onlist))?;
     let (onlist, deferred_names) = loader::read_deferred_onlist(&mut reader, dlist_size)?;
     Ok(Some(BifrostIndex {
         cache_id: loader::next_cache_id(),
@@ -760,7 +783,7 @@ pub fn load_with_tables(
         h_kmers: Vec::new(),
         h_kmer_map,
         kmer_filter: Some(Arc::new(
-            KmerFilter::from_parts(filter.1, layout.filter_partition as usize, k)
+            KmerFilter::from_parts(filter.1, sizes.filter_partition as usize, k)
                 .ok_or_else(|| invalid("filter size"))?,
         )),
         dlist,

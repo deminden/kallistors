@@ -12,7 +12,6 @@ pub mod minimizer_mphf_keys;
 pub mod minimizer_unitig_mphf_check;
 pub mod pseudoalign;
 pub mod quant;
-mod raw_index;
 pub mod trace_compare;
 pub mod trace_reads;
 pub mod transcript_lookup;

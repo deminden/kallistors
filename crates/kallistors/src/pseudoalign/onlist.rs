@@ -3,6 +3,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 
 use crate::index::bifrost::deserialize_roaring_to_vec;
+use crate::index::layout::read_bytes;
 use crate::{Error, Result};
 
 use super::io::{read_i32_le, read_u64_le};
@@ -62,9 +63,8 @@ impl TranscriptNames {
             reader.seek(SeekFrom::Start(start))?;
             let mut bytes = Vec::new();
             for id in 0..count {
-                let len = read_u64_le(&mut reader)? as usize;
-                bytes.resize(len, 0);
-                reader.read_exact(&mut bytes)?;
+                let len = read_u64_le(&mut reader)?;
+                read_bytes(&mut reader, len, &mut bytes)?;
                 if selected(id) {
                     writer.write_all(String::from_utf8_lossy(&bytes).as_bytes())?;
                     writer.write_all(b"\n")?;
@@ -96,9 +96,9 @@ impl TranscriptNames {
     }
 }
 fn read_name<R: Read>(reader: &mut R) -> Result<String> {
-    let len = read_u64_le(reader)? as usize;
-    let mut buf = vec![0; len];
-    reader.read_exact(&mut buf)?;
+    let len = read_u64_le(reader)?;
+    let mut buf = Vec::new();
+    read_bytes(reader, len, &mut buf)?;
     Ok(match String::from_utf8(buf) {
         Ok(name) => name,
         Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
@@ -114,7 +114,8 @@ fn read_lengths<R: Read>(reader: &mut R, dlist_kmers: u64) -> Result<Option<Vec<
     if num_trans < 0 {
         return Err(Error::InvalidFormat("negative transcript count".into()));
     }
-    let mut lengths = Vec::with_capacity(num_trans as usize);
+    // A damaged count only fails when the lengths end.
+    let mut lengths = Vec::with_capacity(num_trans.min(1 << 20) as usize);
     for _ in 0..num_trans {
         let len = read_i32_le(reader)?;
         if len < 0 {
@@ -129,8 +130,8 @@ fn read_bitmap<R: Read>(reader: &mut R, count: usize) -> Result<Option<Vec<bool>
     if size == 0 {
         return Ok(None);
     }
-    let mut buf = vec![0; size as usize];
-    reader.read_exact(&mut buf)?;
+    let mut buf = Vec::new();
+    read_bytes(reader, size, &mut buf)?;
     let vals = deserialize_roaring_to_vec(&buf)
         .ok_or_else(|| Error::InvalidFormat("invalid onlist bitmap".into()))?;
     let mut onlist = vec![false; count];
@@ -163,8 +164,7 @@ pub(super) fn read_onlist_scanned<R: BufRead + Seek>(
             reader.consume(len);
             shade
         } else {
-            scratch.resize(len, 0);
-            reader.read_exact(&mut scratch)?;
+            read_bytes(reader, len as u64, &mut scratch)?;
             finder.find(&scratch).is_some()
         };
         if shade {

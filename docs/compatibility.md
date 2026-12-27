@@ -38,10 +38,19 @@ separate compatibility checks.
 
 The Rust builder supports nucleotide transcript FASTA and amino-acid BUS indexes (`index --aa`).
 It is checked against standard upstream builds using `MAX_KMER_SIZE=32`.
-Distinguish mode, genomic D-list construction and nonstandard upstream compile-time k-mer widths
-are outside its supported surface. Indexes that kallisto built with a D-list can be used for
+Distinguish mode and genomic D-list construction are outside its supported surface. It always writes k-mer records of
+8 bytes, which kallisto's own releases read but Bioconda's builds of 0.51.1 and 0.52.0 do not.
+Indexes that kallisto built with a D-list can be used for
 mapping and quantification. See [index format](index_format_notes.md) for layout and
 platform assumptions. Format-compatible indexes need not be byte-identical.
+
+Indexes from kallisto builds with k-mer records of 8 bytes and of 16 bytes can be used if `k` is at most 31. The second kind
+comes from Bioconda's kallisto 0.51.1 and 0.52.0, which are compiled for k-mers of up to 63. `kallistors index-info`
+prints the size as `kmer_record_bytes`. Larger records are refused.
+
+**kallistors 0.9.0 and earlier misread indexes with 16-byte records.** Most made it stop with an error or a crash. If the
+graph has no unitigs of a single k-mer, no abundant k-mers and no D-list, which happens with small sets of transcripts, it
+finished with wrong counts. Results from such an index should be computed again.
 
 ## BUS
 

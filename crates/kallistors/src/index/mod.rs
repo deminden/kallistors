@@ -5,6 +5,10 @@ mod ec_ids;
 use ec_ids::EcIds;
 mod bitmap;
 mod hashing;
+pub(crate) mod layout;
+mod minimizer_index;
+pub(crate) use minimizer_index::unshown_width;
+pub use minimizer_index::{MinimizerIndex, record_bytes};
 
 use binary::{read_i32_le, read_u8, read_u32_le, read_u64_le};
 pub(crate) use bitmap::append_native_to_vec as append_roaring_to_vec;
@@ -19,16 +23,12 @@ mod writer;
 pub use builder::{IndexBuildOptions, IndexBuildReport, build_index, build_index_with_report};
 
 use std::fs::File;
-use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
+use std::io::{BufReader, Cursor, Read, Seek};
 use std::path::Path;
 
 use crate::ec::EcList;
 use crate::{Error, Result};
-
-const SIZE_T_BYTES: usize = 8;
-const INDEX_VERSION_CURRENT: u64 = 13;
-const KMER_BYTES_CANDIDATES: [usize; 4] = [8, 16, 24, 32];
-const BFG_METABIN_FORMAT_HEADER: u64 = 0x267c3d5d;
+use layout::{Survey, fits, read_bytes};
 
 /// Basic transcript metadata.
 #[derive(Debug, Clone)]
@@ -54,62 +54,15 @@ impl Index {
         let file = File::open(path).map_err(|_| Error::MissingFile(path.to_path_buf()))?;
         let mut reader = BufReader::new(file);
 
-        let index_version = read_u64_le(&mut reader)?;
-        if index_version != INDEX_VERSION_CURRENT {
-            return Err(Error::UnsupportedFeature(format!(
-                "unsupported index version {index_version}"
-            )));
-        }
-        let dbg_size = read_u64_le(&mut reader)?;
-
-        let mut k: Option<u32> = None;
-        let mut minimizer_len: Option<u32> = None;
-        let mut unitigs: Option<u64> = None;
-        let mut kmers: Option<u64> = None;
-        let mut kmer_bytes: Option<usize> = None;
-
-        if dbg_size > 0 {
-            let dbg_start = reader.stream_position()?;
-            let meta =
-                parse_graph_section(&mut reader, dbg_start, dbg_size, &KMER_BYTES_CANDIDATES)?;
-            k = Some(meta.k);
-            minimizer_len = Some(meta.g);
-            unitigs = Some(meta.unitigs);
-            kmers = Some(meta.kmers);
-            kmer_bytes = Some(meta.kmer_bytes);
-
-            let mphf_size = read_u64_le(&mut reader)?;
-            reader.seek(SeekFrom::Current(mphf_size as i64))?;
-        }
-
-        let dlist_size = read_u64_le(&mut reader)?;
-        let _dlist_overhang = read_u64_le(&mut reader)?;
-
-        let file_len = reader.get_ref().metadata()?.len();
-        let after_dlist_pos = reader.stream_position()?;
-
-        let parse = parse_after_dlist(
-            &mut reader,
-            after_dlist_pos,
-            file_len,
-            dlist_size,
-            k,
-            kmer_bytes,
-        )?;
-
-        let ParseResult {
-            kmer_len,
-            transcripts,
-        } = parse;
-
-        let k = k.ok_or_else(|| Error::UnsupportedFeature("k-mer length missing".into()))?;
-        let _ = kmer_len;
+        let survey = Survey::read(&mut reader)?;
+        skip_nodes(&mut reader, &survey)?;
+        let transcripts = read_transcripts(&mut reader, &survey)?;
         Ok(Index {
-            k,
-            index_version,
-            minimizer_len,
-            unitigs,
-            kmers,
+            k: survey.k as u32,
+            index_version: survey.version,
+            minimizer_len: Some(survey.g as u32),
+            unitigs: Some(survey.nodes()),
+            kmers: Some(survey.kmers),
             transcripts,
         })
     }
@@ -120,47 +73,16 @@ pub fn extract_ec_list(path: &Path) -> Result<EcList> {
     let file = File::open(path).map_err(|_| Error::MissingFile(path.to_path_buf()))?;
     let mut reader = BufReader::new(file);
 
-    let index_version = read_u64_le(&mut reader)?;
-    if index_version != INDEX_VERSION_CURRENT {
-        return Err(Error::UnsupportedFeature(format!(
-            "unsupported index version {index_version}"
-        )));
-    }
-    let dbg_size = read_u64_le(&mut reader)?;
-
-    let mut k: Option<u32> = None;
-    let mut kmer_bytes: Option<usize> = None;
-
-    if dbg_size > 0 {
-        let dbg_start = reader.stream_position()?;
-        let meta = parse_graph_section(&mut reader, dbg_start, dbg_size, &KMER_BYTES_CANDIDATES)?;
-        k = Some(meta.k);
-        kmer_bytes = Some(meta.kmer_bytes);
-
-        let mphf_size = read_u64_le(&mut reader)?;
-        reader.seek(SeekFrom::Current(mphf_size as i64))?;
-    }
-
-    let dlist_size = read_u64_le(&mut reader)?;
-    let _dlist_overhang = read_u64_le(&mut reader)?;
-    let kmer_bytes =
-        kmer_bytes.ok_or_else(|| Error::InvalidFormat("missing k-mer width".into()))?;
-    let dlist_skip = dlist_size
-        .checked_mul(kmer_bytes as u64)
-        .ok_or_else(|| Error::InvalidFormat("d-list size overflow".into()))?;
-    reader.seek(SeekFrom::Current(dlist_skip as i64))?;
-
-    let node_count = read_u64_le(&mut reader)?;
-    let k = k.ok_or_else(|| Error::InvalidFormat("missing k-mer length".into()))?;
+    let survey = Survey::read(&mut reader)?;
 
     let mut classes: Vec<Vec<u32>> = Vec::new();
     let mut map: std::collections::HashMap<Vec<u32>, usize> = std::collections::HashMap::new();
 
-    for _ in 0..node_count {
-        reader.seek(SeekFrom::Current(k as i64))?;
-        let node_size = read_u32_le(&mut reader)? as usize;
-        let mut buf = vec![0u8; node_size];
-        reader.read_exact(&mut buf)?;
+    let mut buf = Vec::new();
+    for _ in 0..survey.nodes() {
+        reader.seek_relative(survey.k as i64)?;
+        let node_size = read_u32_le(&mut reader)?;
+        read_bytes(&mut reader, node_size.into(), &mut buf)?;
 
         let mut cur = Cursor::new(buf.as_slice());
         let _node_id = read_u32_le(&mut cur)?;
@@ -177,300 +99,48 @@ pub fn extract_ec_list(path: &Path) -> Result<EcList> {
     Ok(EcList { classes })
 }
 
-struct ParseResult {
-    kmer_len: u32,
-    transcripts: Vec<TranscriptInfo>,
-}
-
-fn parse_after_dlist<R: Read + Seek>(
+/// Read the names and lengths after the nodes. The stored number of targets
+/// includes the k-mers of the D-list.
+fn read_transcripts<R: Read + Seek>(
     reader: &mut R,
-    after_dlist_pos: u64,
-    file_len: u64,
-    dlist_size: u64,
-    k: Option<u32>,
-    kmer_bytes_hint: Option<usize>,
-) -> Result<ParseResult> {
-    let kmer_len = k.ok_or_else(|| Error::UnsupportedFeature("k-mer length missing".into()))?;
-    let mut last_err: Option<Error> = None;
-
-    let candidates: Vec<usize> = match kmer_bytes_hint {
-        Some(v) => vec![v],
-        None => KMER_BYTES_CANDIDATES.to_vec(),
-    };
-
-    for &kmer_bytes in &candidates {
-        if let Err(err) = reader.seek(SeekFrom::Start(after_dlist_pos)) {
-            return Err(err.into());
-        }
-        let skip = match dlist_size.checked_mul(kmer_bytes as u64) {
-            Some(v) => v,
-            None => {
-                last_err = Some(Error::InvalidFormat("d-list size overflow".into()));
-                continue;
-            }
-        };
-        if after_dlist_pos + skip > file_len {
-            last_err = Some(Error::InvalidFormat("d-list exceeds file size".into()));
-            continue;
-        }
-        reader.seek(SeekFrom::Current(skip as i64))?;
-
-        let node_count = match read_u64_le(reader) {
-            Ok(v) => v,
-            Err(e) => {
-                last_err = Some(e);
-                continue;
-            }
-        };
-
-        if let Err(err) = skip_nodes(reader, kmer_len, node_count, file_len) {
-            last_err = Some(err);
-            continue;
-        }
-
-        // The stored number includes the k-mers of the D-list.
-        let num_trans = match read_i32_le(reader) {
-            Ok(v) => i64::from(v) - i64::try_from(dlist_size).unwrap_or(i64::MAX),
-            Err(e) => {
-                last_err = Some(e);
-                continue;
-            }
-        };
-        if num_trans < 0 {
-            last_err = Some(Error::InvalidFormat("negative transcript count".into()));
-            continue;
-        }
-        let num_trans = num_trans as usize;
-
-        let mut lengths = Vec::with_capacity(num_trans);
-        let mut ok = true;
-        for _ in 0..num_trans {
-            let len = match read_i32_le(reader) {
-                Ok(v) => v,
-                Err(e) => {
-                    last_err = Some(e);
-                    ok = false;
-                    break;
-                }
-            };
-            if len < 0 {
-                last_err = Some(Error::InvalidFormat("negative transcript length".into()));
-                ok = false;
-                break;
-            }
-            lengths.push(len as u32);
-        }
-        if !ok {
-            continue;
-        }
-
-        let mut transcripts = Vec::with_capacity(num_trans);
-        for (idx, len) in lengths.iter().copied().enumerate() {
-            if idx >= num_trans {
-                break;
-            }
-            let name_len = match read_u64_le(reader) {
-                Ok(v) => v as usize,
-                Err(e) => {
-                    last_err = Some(e);
-                    ok = false;
-                    break;
-                }
-            };
-            let mut buf = vec![0u8; name_len];
-            if let Err(e) = reader.read_exact(&mut buf) {
-                last_err = Some(e.into());
-                ok = false;
-                break;
-            }
-            let name = String::from_utf8_lossy(&buf).to_string();
-            transcripts.push(TranscriptInfo { name, length: len });
-        }
-        if !ok {
-            continue;
-        }
-
-        let onlist_size = match read_u64_le(reader) {
-            Ok(v) => v,
-            Err(e) => {
-                last_err = Some(e);
-                continue;
-            }
-        };
-        if onlist_size > 0
-            && let Err(e) = reader.seek(SeekFrom::Current(onlist_size as i64))
-        {
-            last_err = Some(e.into());
-            continue;
-        }
-
-        return Ok(ParseResult {
-            kmer_len,
-            transcripts,
+    survey: &Survey,
+) -> Result<Vec<TranscriptInfo>> {
+    let count = i64::from(read_i32_le(reader)?) - i64::try_from(survey.dlist).unwrap_or(i64::MAX);
+    let count = u64::try_from(count)
+        .map_err(|_| Error::InvalidFormat("negative transcript count".into()))?;
+    let left = survey.file_end - reader.stream_position()?;
+    let mut transcripts = Vec::with_capacity(fits(count, 12, left, "transcripts")?);
+    for _ in 0..count {
+        let length = u32::try_from(read_i32_le(reader)?)
+            .map_err(|_| Error::InvalidFormat("negative transcript length".into()))?;
+        transcripts.push(TranscriptInfo {
+            name: String::new(),
+            length,
         });
     }
-
-    Err(last_err.unwrap_or_else(|| Error::InvalidFormat("failed to parse index".into())))
+    let mut name = Vec::new();
+    for transcript in &mut transcripts {
+        let len = read_u64_le(reader)?;
+        read_bytes(reader, len, &mut name)?;
+        transcript.name = String::from_utf8_lossy(&name).into_owned();
+    }
+    let onlist = read_u64_le(reader)?;
+    let left = survey.file_end - reader.stream_position()?;
+    fits(onlist, 1, left, "bytes of the list of transcripts")?;
+    Ok(transcripts)
 }
 
-fn skip_nodes<R: Read + Seek>(
-    reader: &mut R,
-    kmer_len: u32,
-    node_count: u64,
-    file_len: u64,
-) -> Result<()> {
-    for _ in 0..node_count {
-        let pos = reader.stream_position()?;
-        let header_end = pos + kmer_len as u64 + 4;
-        if header_end > file_len {
-            return Err(Error::InvalidFormat("node header exceeds file size".into()));
-        }
-        reader.seek(SeekFrom::Current(kmer_len as i64))?;
-        let node_size = read_u32_le(reader)?;
-        let end = header_end + node_size as u64;
-        if end > file_len {
-            return Err(Error::InvalidFormat(
-                "node payload exceeds file size".into(),
-            ));
-        }
-        reader.seek(SeekFrom::Current(node_size as i64))?;
+fn skip_nodes<R: Read + Seek>(reader: &mut BufReader<R>, survey: &Survey) -> Result<()> {
+    let mut left = survey.file_end - reader.stream_position()?;
+    for _ in 0..survey.nodes() {
+        reader.seek_relative(survey.k as i64)?;
+        let size = read_u32_le(reader)?;
+        left = left
+            .checked_sub(survey.k as u64 + 4 + u64::from(size))
+            .ok_or_else(|| Error::InvalidFormat("node payload exceeds file size".into()))?;
+        reader.seek_relative(size.into())?;
     }
     Ok(())
-}
-
-pub(crate) struct GraphMeta {
-    pub k: u32,
-    pub g: u32,
-    pub unitigs: u64,
-    pub kmers: u64,
-    pub kmer_bytes: usize,
-}
-
-pub(crate) fn parse_graph_section<R: Read + Seek>(
-    reader: &mut R,
-    dbg_start: u64,
-    dbg_size: u64,
-    kmer_candidates: &[usize],
-) -> Result<GraphMeta> {
-    let file_format_version = read_u64_le(reader)?;
-    let kmer_len = read_i32_le(reader)?;
-    let minimizer_len = read_i32_le(reader)?;
-    let _ = file_format_version;
-
-    if kmer_len <= 0 || minimizer_len <= 0 {
-        return Err(Error::InvalidFormat("invalid graph header".into()));
-    }
-
-    let header_bytes = (SIZE_T_BYTES + 4 + 4) as u64;
-    if dbg_size < header_bytes {
-        return Err(Error::InvalidFormat("corrupt dBG header".into()));
-    }
-
-    let dbg_end = dbg_start + dbg_size;
-    let mut last_err: Option<Error> = None;
-
-    for &kmer_bytes in kmer_candidates {
-        reader.seek(SeekFrom::Start(dbg_start + header_bytes))?;
-
-        let v_unitigs_sz = match read_u64_le(reader) {
-            Ok(v) => v,
-            Err(e) => {
-                last_err = Some(e);
-                continue;
-            }
-        };
-
-        let mut kmers_count: u64 = 0;
-        for _ in 0..v_unitigs_sz {
-            let len = match read_u64_le(reader) {
-                Ok(v) => v,
-                Err(e) => {
-                    last_err = Some(e);
-                    break;
-                }
-            };
-            let data_sz = len.div_ceil(4);
-            let end = reader.stream_position()? + data_sz;
-            if end > dbg_end {
-                last_err = Some(Error::InvalidFormat(
-                    "unitig sequence exceeds graph size".into(),
-                ));
-                break;
-            }
-            reader.seek(SeekFrom::Current(data_sz as i64))?;
-            if len >= kmer_len as u64 {
-                kmers_count += len - kmer_len as u64 + 1;
-            }
-        }
-        if let Some(err) = last_err.as_ref() {
-            let _ = err;
-            continue;
-        }
-
-        let km_unitigs_sz = match read_u64_le(reader) {
-            Ok(v) => v,
-            Err(e) => {
-                last_err = Some(e);
-                continue;
-            }
-        };
-        let km_bytes = km_unitigs_sz
-            .checked_mul(kmer_bytes as u64)
-            .ok_or_else(|| Error::InvalidFormat("km_unitigs size overflow".into()))?;
-        if reader.stream_position()? + km_bytes > dbg_end {
-            last_err = Some(Error::InvalidFormat("km_unitigs exceeds graph size".into()));
-            continue;
-        }
-        reader.seek(SeekFrom::Current(km_bytes as i64))?;
-        kmers_count += km_unitigs_sz;
-
-        let h_kmers_ccov_sz = match read_u64_le(reader) {
-            Ok(v) => v,
-            Err(e) => {
-                last_err = Some(e);
-                continue;
-            }
-        };
-        let h_bytes = h_kmers_ccov_sz
-            .checked_mul(kmer_bytes as u64)
-            .ok_or_else(|| Error::InvalidFormat("h_kmers size overflow".into()))?;
-        if reader.stream_position()? + h_bytes > dbg_end {
-            last_err = Some(Error::InvalidFormat("h_kmers exceeds graph size".into()));
-            continue;
-        }
-        reader.seek(SeekFrom::Current(h_bytes as i64))?;
-        kmers_count += h_kmers_ccov_sz;
-
-        let pos_after_graph = reader.stream_position()?;
-        if pos_after_graph > dbg_end {
-            last_err = Some(Error::InvalidFormat("graph section exceeds size".into()));
-            continue;
-        }
-
-        if pos_after_graph + SIZE_T_BYTES as u64 > dbg_end {
-            last_err = Some(Error::InvalidFormat("missing graph index header".into()));
-            continue;
-        }
-
-        let meta_header = read_u64_le(reader)?;
-        if (meta_header >> 32) != BFG_METABIN_FORMAT_HEADER {
-            last_err = Some(Error::InvalidFormat("invalid graph index header".into()));
-            continue;
-        }
-
-        reader.seek(SeekFrom::Start(dbg_end))?;
-
-        let unitigs = v_unitigs_sz + km_unitigs_sz + h_kmers_ccov_sz;
-        return Ok(GraphMeta {
-            k: kmer_len as u32,
-            g: minimizer_len as u32,
-            unitigs,
-            kmers: kmers_count,
-            kmer_bytes,
-        });
-    }
-
-    Err(last_err.unwrap_or_else(|| Error::InvalidFormat("failed to parse graph section".into())))
 }
 
 pub(crate) struct EcBlock {
@@ -528,7 +198,7 @@ pub(crate) fn read_block_array_blocks<R: Read>(reader: &mut R) -> Result<Vec<EcB
         }
         2 => {
             let count = read_u64_le(reader)?;
-            let mut ecs = Vec::with_capacity(count as usize);
+            let mut ecs = Vec::new();
             for _ in 0..count {
                 let lb = read_u32_le(reader)?;
                 let ub = read_u32_le(reader)?;
@@ -556,13 +226,22 @@ pub(crate) fn read_block_array_blocks_with_positions(
     Ok(blocks)
 }
 
+/// `count` as a size, if that many records of at least `each` bytes are left.
+fn records_left(reader: &Cursor<&[u8]>, count: u64, each: u64) -> Result<usize> {
+    let left = (reader.get_ref().len() as u64).saturating_sub(reader.position());
+    fits(count, each, left, "records in a node")
+}
+
 pub(crate) fn read_positional_block_count(reader: &mut Cursor<&[u8]>) -> Result<u64> {
-    match read_u8(reader)? {
-        0 => Ok(0),
-        1 => Ok(1),
-        2 => read_u64_le(reader),
-        _ => Err(Error::InvalidFormat("invalid block array flag".into())),
-    }
+    let count = match read_u8(reader)? {
+        0 => 0,
+        1 => 1,
+        2 => read_u64_le(reader)?,
+        _ => return Err(Error::InvalidFormat("invalid block array flag".into())),
+    };
+    // Two bounds, the sizes of two parts and at least a byte of the first.
+    records_left(reader, count, 25)?;
+    Ok(count)
 }
 
 pub(crate) fn read_positional_blocks_into(
@@ -585,9 +264,9 @@ pub(crate) fn read_positional_blocks_into(
 }
 
 pub(crate) fn read_sparse_vector_ec<R: Read>(reader: &mut R) -> Result<Vec<u32>> {
-    let roaring_size = read_u64_le(reader)? as usize;
-    let mut buf = vec![0u8; roaring_size];
-    reader.read_exact(&mut buf)?;
+    let mut buf = Vec::new();
+    let size = read_u64_le(reader)?;
+    read_bytes(reader, size, &mut buf)?;
     let ids = deserialize_roaring_to_vec(&buf)
         .ok_or_else(|| Error::InvalidFormat("failed to deserialize roaring bitmap".into()))?;
 
@@ -634,7 +313,7 @@ pub(crate) fn read_sparse_vector_with_positions(
     {
         return Ok((ids, positions));
     }
-    let mut positions = Vec::with_capacity(v_size);
+    let mut positions = Vec::with_capacity(records_left(reader, v_size as u64, 8)?);
     for _ in 0..v_size {
         let raw_positions = deserialize_position_set(read_bitmap_slice(reader)?)
             .ok_or_else(|| Error::InvalidFormat("failed to deserialize roaring bitmap".into()))?;

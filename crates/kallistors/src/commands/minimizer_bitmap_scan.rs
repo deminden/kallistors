@@ -1,22 +1,15 @@
-use super::raw_index::{decode_compressed_sequence, decode_kmer, read_i32_le, read_u64_le};
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom, Write};
+use std::io::Write;
 use std::path::PathBuf;
 
 use anyhow::{Result, anyhow};
 
-use kallistors::index::bifrost::{BooPhf, encode_minimizer_rep, read_bitcontainer_values};
+use kallistors::index::MinimizerIndex;
+use kallistors::index::bifrost::encode_minimizer_rep;
 
 pub fn run(index: PathBuf, minimizer: String, out: Option<PathBuf>, limit: usize) -> Result<()> {
-    let file = File::open(&index)?;
-    let mut reader = BufReader::new(file);
-
-    let _index_version = read_u64_le(&mut reader)?;
-    let dbg_size = read_u64_le(&mut reader)?;
-    let dbg_start = reader.stream_position()?;
-    let _file_format_version = read_u64_le(&mut reader)?;
-    let k = read_i32_le(&mut reader)? as usize;
-    let g = read_i32_le(&mut reader)? as usize;
+    let index = MinimizerIndex::load(&index)?;
+    let (k, g) = (index.k, index.g);
 
     if minimizer.len() != g {
         return Err(anyhow!(
@@ -28,70 +21,12 @@ pub fn run(index: PathBuf, minimizer: String, out: Option<PathBuf>, limit: usize
     let target_bytes = encode_minimizer_rep(minimizer.as_bytes())
         .ok_or_else(|| anyhow!("invalid minimizer sequence"))?;
 
-    let v_unitigs_sz = read_u64_le(&mut reader)? as usize;
-    let mut unitigs = Vec::with_capacity(v_unitigs_sz);
-    for _ in 0..v_unitigs_sz {
-        let len = read_u64_le(&mut reader)? as usize;
-        let data_sz = len.div_ceil(4);
-        let mut data = vec![0u8; data_sz];
-        reader.read_exact(&mut data)?;
-        unitigs.push(decode_compressed_sequence(&data, len));
-    }
-
-    let km_unitigs_sz = read_u64_le(&mut reader)? as usize;
-    let mut km_unitigs = Vec::with_capacity(km_unitigs_sz);
-    for _ in 0..km_unitigs_sz {
-        let mut buf = vec![0u8; 8];
-        reader.read_exact(&mut buf)?;
-        km_unitigs.push(decode_kmer(&buf, k));
-    }
-
-    let h_kmers_ccov_sz = read_u64_le(&mut reader)? as usize;
-    for _ in 0..h_kmers_ccov_sz {
-        let mut buf = vec![0u8; 8];
-        reader.read_exact(&mut buf)?;
-        let _ = decode_kmer(&buf, k);
-    }
-
-    let _bfg_header = read_u64_le(&mut reader)?;
-    let _checksum = read_u64_le(&mut reader)?;
-    let _v_unitigs_sz2 = read_u64_le(&mut reader)?;
-    let _km_unitigs_sz2 = read_u64_le(&mut reader)?;
-    let _h_kmers_sz2 = read_u64_le(&mut reader)?;
-    let _hmap_min_unitigs_sz = read_u64_le(&mut reader)?;
-
-    let nb_bmp_unitigs = read_u64_le(&mut reader)? as usize;
-    let mut bmp_unitigs = Vec::with_capacity(nb_bmp_unitigs);
-    for _ in 0..nb_bmp_unitigs {
-        bmp_unitigs.push(read_bitcontainer_values(&mut reader)?);
-    }
-
-    let nb_bmp_km = read_u64_le(&mut reader)? as usize;
-    let mut bmp_km = Vec::with_capacity(nb_bmp_km);
-    for _ in 0..nb_bmp_km {
-        bmp_km.push(read_bitcontainer_values(&mut reader)?);
-    }
-
-    reader.seek(SeekFrom::Start(dbg_start + dbg_size))?;
-    let mphf_size = read_u64_le(&mut reader)? as usize;
-    let mut mphf_buf = vec![0u8; mphf_size];
-    reader.read_exact(&mut mphf_buf)?;
-    let mut mphf_cur = std::io::Cursor::new(mphf_buf.as_slice());
-    let mphf = BooPhf::load(&mut mphf_cur)?;
-    let (lookup, mphf_debug) = mphf.debug_lookup(&target_bytes);
+    let (lookup, mphf_debug) = index.mphf.debug_lookup(&target_bytes);
     let bytes_hex = target_bytes
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect::<Vec<_>>()
         .join("");
-
-    let mut prefix = Vec::with_capacity(unitigs.len());
-    let mut acc = 0u64;
-    for seq in &unitigs {
-        let count = seq.len().saturating_sub(g) + 1;
-        acc += count as u64;
-        prefix.push(acc);
-    }
 
     let mut matches = 0usize;
     let mut written = 0usize;
@@ -109,65 +44,35 @@ pub fn run(index: PathBuf, minimizer: String, out: Option<PathBuf>, limit: usize
         )?;
     }
 
-    for (i, bitmap) in bmp_unitigs.iter().enumerate() {
-        let base = (i as u64) << 32;
-        for &pos_bmp in bitmap {
-            unitig_scanned += 1;
-            let pos = base + pos_bmp as u64;
-            let unitig_id = match prefix.binary_search(&(pos + 1)) {
-                Ok(idx) => idx,
-                Err(idx) => idx,
-            };
-            let prev = if unitig_id == 0 {
-                0
-            } else {
-                prefix[unitig_id - 1]
-            };
-            let rel = (pos - prev) as usize;
-            let unitig = &unitigs[unitig_id];
-            if rel + g > unitig.len() {
-                continue;
-            }
-            let slice = &unitig[rel..rel + g];
-            let Some(rep) = encode_minimizer_rep(slice) else {
-                continue;
-            };
-            if rep != target_bytes {
-                continue;
-            }
-            matches += 1;
-            if let Some(writer) = out_writer.as_mut()
-                && written < limit
-            {
-                writeln!(
-                    writer,
-                    "{}\t{}\t{}\t{}\t{}",
-                    unitig_id,
-                    rel,
-                    0,
-                    lookup
-                        .map(|v| v.to_string())
-                        .unwrap_or_else(|| "-".to_string()),
-                    bytes_hex
-                )?;
-                written += 1;
-            }
+    let hit = lookup.map_or_else(|| "-".to_string(), |v| v.to_string());
+    let mut found = Vec::new();
+    index.for_each_unitig_minimizer(|unitig, at, gmer| {
+        unitig_scanned += 1;
+        if encode_minimizer_rep(gmer) == Some(target_bytes) {
+            found.push((unitig, at));
+        }
+    });
+    matches += found.len();
+    if let Some(writer) = out_writer.as_mut() {
+        for (unitig, at) in found.into_iter().take(limit) {
+            writeln!(writer, "{unitig}\t{at}\t0\t{hit}\t{bytes_hex}")?;
+            written += 1;
         }
     }
 
     let km_glen = k.saturating_sub(g) + 1;
     if km_glen > 0 {
-        for (i, bitmap) in bmp_km.iter().enumerate() {
+        for (i, bitmap) in index.km_minimizers.iter().enumerate() {
             let base = (i as u64) << 32;
             for &pos_bmp in bitmap {
                 km_scanned += 1;
                 let pos = base + pos_bmp as u64;
                 let km_id = (pos / km_glen as u64) as usize;
                 let km_pos = (pos % km_glen as u64) as usize;
-                if km_id >= km_unitigs.len() || km_pos + g > k {
+                if km_id >= index.km_unitigs.len() || km_pos + g > k {
                     continue;
                 }
-                let slice = &km_unitigs[km_id][km_pos..km_pos + g];
+                let slice = &index.km_unitigs[km_id][km_pos..km_pos + g];
                 let Some(rep) = encode_minimizer_rep(slice) else {
                     continue;
                 };

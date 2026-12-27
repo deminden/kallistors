@@ -65,14 +65,15 @@ use rdst::RadixSort;
 use crate::dna::BASE_CODES;
 #[cfg(test)]
 use crate::dna::INVALID_BASE_CODE;
-use crate::index::bifrost::{BooPhf, read_bitcontainer_values};
+use crate::index::bifrost::BooPhf;
+use crate::index::layout::{RecordWidth, Survey};
 use crate::index::read_block_array_blocks;
 use crate::timing::{self, Stage};
 use crate::{Error, Result};
 
 use super::ec::encode_kmer_pair;
 use super::fingerprints::{BucketCountKey, TaggedBucket};
-use super::io::{read_i32_le, read_u32_le, read_u64_le};
+use super::io::{read_u32_le, read_u64_le};
 use super::{KmerEcIndex, read_onlist_with_lengths};
 
 pub type KmerPosIndex = HashMap<u64, Vec<(usize, usize, bool)>>;
@@ -601,45 +602,30 @@ fn pack_bases_into(seq: &[u8], out: &mut [u64]) {
 #[path = "bifrost/packed_base_tests.rs"]
 mod packed_base_tests;
 
+/// The sequences of all nodes, in the order of the file.
 pub(super) fn read_unitig_sequences<R: Read + Seek>(
     reader: &mut R,
-    dbg_start: u64,
-    dbg_size: u64,
-    k: u32,
-    kmer_bytes: usize,
-) -> Result<(Vec<Vec<u8>>, usize)> {
-    reader.seek(SeekFrom::Start(dbg_start))?;
-    let _file_format_version = read_u64_le(reader)?;
-    let _k = read_i32_le(reader)?;
-    let _g = read_i32_le(reader)?;
-
-    let v_unitigs_sz = read_u64_le(reader)?;
-    let mut seqs: Vec<Vec<u8>> = Vec::with_capacity(v_unitigs_sz as usize);
-    for _ in 0..v_unitigs_sz {
+    survey: &Survey,
+) -> Result<Vec<Vec<u8>>> {
+    // After the version and size of the index, and the format, k and g.
+    reader.seek(SeekFrom::Start(32))?;
+    let mut seqs: Vec<Vec<u8>> = Vec::with_capacity(survey.nodes() as usize);
+    let _unitigs = read_u64_le(reader)?;
+    let mut data = Vec::new();
+    for _ in 0..survey.unitigs {
         let len = read_u64_le(reader)? as usize;
-        let data_sz = len.div_ceil(4);
-        let mut data = vec![0u8; data_sz];
+        data.resize(len.div_ceil(4), 0);
         reader.read_exact(&mut data)?;
         seqs.push(decode_compressed_sequence(&data, len));
     }
-
-    let km_unitigs_sz = read_u64_le(reader)?;
-    for _ in 0..km_unitigs_sz {
-        let mut buf = vec![0u8; kmer_bytes];
-        reader.read_exact(&mut buf)?;
-        seqs.push(decode_kmer(&buf, k as usize));
+    let width = survey.width.unwrap_or(RecordWidth::Eight);
+    for count in [survey.km_unitigs, survey.abundant] {
+        let _count = read_u64_le(reader)?;
+        for _ in 0..count {
+            seqs.push(decode_kmer(&width.read(reader)?.to_le_bytes(), survey.k));
+        }
     }
-
-    let abundant_base = seqs.len();
-    let h_kmers_ccov_sz = read_u64_le(reader)?;
-    for _ in 0..h_kmers_ccov_sz {
-        let mut buf = vec![0u8; kmer_bytes];
-        reader.read_exact(&mut buf)?;
-        seqs.push(decode_kmer(&buf, k as usize));
-    }
-
-    reader.seek(SeekFrom::Start(dbg_start + dbg_size))?;
-    Ok((seqs, abundant_base))
+    Ok(seqs)
 }
 
 #[cfg(test)]

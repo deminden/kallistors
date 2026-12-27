@@ -421,7 +421,9 @@ fn direct_absolute_rank_construction_preserves_legacy_fallback_and_padding() {
             bytes.extend_from_slice(&word.to_le_bytes());
         }
         let original = BitVector::load(&mut std::io::Cursor::new(&bytes)).unwrap();
-        let direct = BitVector::load_with_layout(&mut std::io::Cursor::new(&bytes), true).unwrap();
+        let direct =
+            BitVector::load_with_layout(&mut std::io::Cursor::new(&bytes), true, &mut { u64::MAX })
+                .unwrap();
         for position in 0..12u64 * 64 {
             assert_eq!(direct.get(position), original.get(position));
             assert_eq!(direct.rank(position), original.rank(position));
@@ -429,8 +431,10 @@ fn direct_absolute_rank_construction_preserves_legacy_fallback_and_padding() {
         }
         for end in [0, 7, 15, bytes.len() - 1] {
             assert!(
-                BitVector::load_with_layout(&mut std::io::Cursor::new(&bytes[..end]), true)
-                    .is_err()
+                BitVector::load_with_layout(&mut std::io::Cursor::new(&bytes[..end]), true, &mut {
+                    u64::MAX
+                })
+                .is_err()
             );
         }
     }
@@ -440,6 +444,7 @@ fn direct_absolute_rank_construction_preserves_legacy_fallback_and_padding() {
 fn masked_lookup_results_preserve_full_width_ranks_and_missing_lanes() {
     let key = 1729u64.to_le_bytes();
     let phf = BooPhf {
+        wide_keys: false,
         _gamma: 2.0,
         nb_levels: 1,
         lastbitsetrank: 0,
@@ -515,6 +520,7 @@ fn masked_lookup_keys_preserve_zero_full_width_sparse_tails_and_reuse() {
         std::mem::align_of::<u64>()
     );
     let phf = BooPhf {
+        wide_keys: false,
         _gamma: 2.0,
         nb_levels: 1,
         lastbitsetrank: 0,
@@ -530,4 +536,26 @@ fn masked_lookup_keys_preserve_zero_full_width_sparse_tails_and_reuse() {
     wanted[0] = Some(1u64);
     wanted[63] = Some(u64::MAX);
     assert_eq!(phf.lookup_batch(&keys).into_options(), wanted);
+}
+
+#[test]
+fn small_bitmaps_keep_all_values_of_their_runs() {
+    let read = |mode: u16, body: &[u16]| {
+        let mut bytes = 0u64.to_le_bytes().to_vec();
+        let header = (body.len() as u16 + 1) << 3 | mode;
+        for word in std::iter::once(&header).chain(body) {
+            bytes.extend(word.to_le_bytes());
+        }
+        read_bitcontainer_values(&mut std::io::Cursor::new(bytes))
+    };
+    let high = 3u32 << 16;
+    // Two runs in four words.
+    let runs = read(TINY_RLE_MODE, &[4, 3, 5, 9, 20, 20]).unwrap();
+    assert_eq!(runs, [5, 6, 7, 8, 9, 20].map(|low| high | low));
+    let list = read(TINY_LIST_MODE, &[3, 3, 5, 9, 20]).unwrap();
+    assert_eq!(list, [5, 9, 20].map(|low| high | low));
+    let bits = read(TINY_BMP_MODE, &[3, 3, 0b101, 1 << 15]).unwrap();
+    assert_eq!(bits, [0, 2, 31].map(|low| high | low));
+    assert!(read(TINY_LIST_MODE, &[9, 3, 5]).is_err());
+    assert!(read(TINY_RLE_MODE, &[40, 3, 5]).is_err());
 }

@@ -14,3 +14,5 @@ mod quant_fragment_histogram;
 mod quant_sparse_work;
 #[path = "quantification/quant_threaded.rs"]
 mod quant_threaded;
+#[path = "quantification/record_width.rs"]
+mod record_width;

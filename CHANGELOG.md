@@ -4,12 +4,25 @@
 
 See the [0.9.1 release notes](docs/releases/0.9.1.md).
 
+### Fixed
+
+- Indexes from Bioconda's kallisto 0.51.1 and 0.52.0 are read correctly. These builds store k-mers in 16 bytes instead of 8 and
+  hash them differently. All earlier versions, up to 0.9.0, took them for 8 bytes. Mostly that ended in an error or a crash,
+  but **with small sets of transcripts the counts could be wrong without a warning**: about a sixth of the minimizers
+  were lost. `index-info` now prints `kmer_record_bytes`; compute results again if it is 16. Indexes from `kallistors index`
+  and from kallisto's own releases have 8 and are not affected.
+- Lookup tables that an earlier version wrote for such an index are recognized and not used.
+- Builds of kallisto with records of 24 or 32 bytes are refused with an explanation.
+- A damaged or incomplete index is an error. Sizes are checked against the file before memory is reserved; before, some
+  damage led to a crash.
+- Small bitmaps that are stored as runs are read completely. kallisto can write them, but none was found in an index.
+
 ### Changed
 
 - Roaring bitmaps in indexes are read and written in Rust instead of with CRoaring. The files are byte-identical.
 - mimalloc is a default feature. `default-features = false` builds the library and the program without any C code.
 
-The command line and all results are unchanged.
+Results with other indexes are unchanged.
 
 ## 0.9.0
 
