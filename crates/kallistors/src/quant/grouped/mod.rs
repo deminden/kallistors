@@ -78,8 +78,9 @@ pub fn em_quantify_grouped(
     }
     let num_trans = transcript_lengths.len();
     check_input(&input, num_trans)?;
-    // A single row must fit one unit's 16-bit references.
-    if input.ec_list.classes.iter().any(|ec| ec.len() > 1 << 16) {
+    // Keep the classic initialization when there are no updates, and fall
+    // back for any row too large for a unit's 16-bit references.
+    if options.max_iter == 0 || input.ec_list.classes.iter().any(|ec| ec.len() > 1 << 16) {
         return em_quantify_owned_with_fragment_histogram_threaded(
             input,
             transcript_lengths,
@@ -111,28 +112,34 @@ pub fn em_quantify_grouped(
     let largest = components.first().map_or(0, |c| c.edges);
     let prepared = clock.elapsed();
     let split = components.iter().take_while(|c| c.parallel).count();
-    let rounds = pool.install(|| run_kallisto(&mut components, split, options));
+    let stopped = pool.install(|| run_kallisto(&mut components, split, options));
     let iterated = clock.elapsed();
-    // kallisto's ending: zero tiny abundances, then one more plain update.
-    pool.install(|| {
-        components
-            .par_iter_mut()
-            .for_each_init(Scratch::default, |s, c| {
-                for a in &mut c.alpha {
-                    if *a < ALPHA_LIMIT / 10.0 {
-                        *a = 0.0;
+    // Only convergence prunes tiny abundances. The redistribution that
+    // follows still counts against the iteration limit.
+    if let Some(rounds) = stopped {
+        pool.install(|| {
+            components
+                .par_iter_mut()
+                .for_each_init(Scratch::default, |s, c| {
+                    for a in &mut c.alpha {
+                        if *a < ALPHA_LIMIT / 10.0 {
+                            *a = 0.0;
+                        }
                     }
-                }
-                c.fixed = false;
-                c.run_tile(1, s);
-            });
-    });
+                    if rounds < options.max_iter {
+                        c.fixed = false;
+                        c.run_tile(1, s);
+                    }
+                });
+        });
+    }
     for c in &components {
         for (&t, &a) in c.targets.iter().zip(&c.alpha) {
             est_counts[t as usize] = a;
         }
     }
     if crate::timing::is_enabled() {
+        let rounds = stopped.unwrap_or(options.max_iter);
         let updates = components.iter().map(|c| c.updates).max().unwrap_or(0);
         let edge_updates: u64 = components.iter().map(|c| c.edge_updates).sum();
         eprintln!(
@@ -155,14 +162,19 @@ pub fn em_quantify_grouped(
 
 /// Run the rounds kallisto runs: stop at the first round past the minimum in
 /// which no component changes. A tile that overshoots is repeated from its
-/// saved start for exactly the needed rounds.
-fn run_kallisto(components: &mut Vec<Component>, mut split: usize, options: QuantOptions) -> usize {
+/// saved start for exactly the needed rounds. Returns the stopping round,
+/// or `None` if the limit was reached without convergence.
+fn run_kallisto(
+    components: &mut Vec<Component>,
+    mut split: usize,
+    options: QuantOptions,
+) -> Option<usize> {
     let mut done = 0;
     let mut scratch = Scratch::default();
     while done < options.max_iter {
         let rounds = TILE.min(options.max_iter - done);
         // A tile inside the mandatory rounds can never be the last one.
-        let can_stop = done + rounds > options.min_rounds + 1;
+        let can_stop = done + rounds > options.min_rounds.saturating_add(1);
         let saved: Vec<(Vec<f64>, bool)> = if can_stop {
             components
                 .par_iter()
@@ -198,9 +210,12 @@ fn run_kallisto(components: &mut Vec<Component>, mut split: usize, options: Quan
                 }
                 tile(components, split, round + 1);
             }
-            return done + round + 1;
+            return Some(done + round + 1);
         }
         done += rounds;
+        if done == options.max_iter {
+            break;
+        }
         let threads = rayon::current_num_threads();
         *components = std::mem::take(components)
             .into_par_iter()
@@ -212,7 +227,7 @@ fn run_kallisto(components: &mut Vec<Component>, mut split: usize, options: Quan
         components.sort_by_key(|c| std::cmp::Reverse(c.edges));
         split = components.iter().take_while(|c| c.parallel).count();
     }
-    done
+    None
 }
 
 #[cfg(test)]
@@ -267,6 +282,49 @@ mod tests {
                     for (a, b) in got.est_counts.iter().zip(&exact.est_counts) {
                         assert!((a - b).abs() <= 1e-6, "{a} {b}");
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn iteration_limit_includes_the_final_update() {
+        // At equal lengths, the first round gives 20 and 10. The next
+        // redistributes the shared count in a different proportion.
+        let input = || EcCountsInput {
+            ec_list: EcList {
+                classes: vec![vec![0], vec![0, 1], vec![2]],
+            },
+            counts: vec![10, 20, 7],
+        };
+        let lengths = [900; 4];
+        for (min_rounds, max_iter) in [
+            (50, 0),
+            (50, 1),
+            (50, 2),
+            (50, 51),
+            (50, 52),
+            (50, 53),
+            // Convergence on the last round prunes; exhaustion alone does not.
+            (51, 53),
+            (100, 53),
+            (100, 64),
+            (100, 65),
+            (usize::MAX, 2),
+        ] {
+            let options = QuantOptions {
+                min_rounds,
+                max_iter,
+                ..QuantOptions::default()
+            };
+            let expected = em_quantify(&input(), &lengths, None, None, options).unwrap();
+            for threads in [1, 4] {
+                let got = em_quantify_grouped(input(), &lengths, None, options, threads).unwrap();
+                for (a, b) in got.est_counts.iter().zip(&expected.est_counts) {
+                    assert!(
+                        (a - b).abs() < 1e-12,
+                        "min={min_rounds} max={max_iter} threads={threads}: {a} vs {b}"
+                    );
                 }
             }
         }
