@@ -24,8 +24,8 @@ reads and reference target sets. Read results use one warmup and
 the median of three runs. Ratios are **comparator time / kallistors time**; above 1 means
 kallistors finished sooner. Peak RSS is shown as **kallistors / comparator** in GiB.
 
-kallistors is **version 0.8.1** in all rows. Versions 0.9.0 and 0.9.1 do not change the
-engines of the command line, so these times were not measured again. Salmon, piscem and alevin-fry were measured earlier, with
+kallistors is **version 0.8.1** in all rows. Versions 0.9.0 to 0.9.2 do not change the
+results or speed of the command line, so these times were not measured again. Salmon, piscem and alevin-fry were measured earlier, with
 kallistors 0.6.0 on the same machine, and were not rerun.
 
 GENCODE quantification ranges cover the muscle and fibroblast libraries; mature-plus-nascent

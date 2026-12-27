@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.9.2
+
+See the [0.9.2 release notes](docs/releases/0.9.2.md).
+
+### Fixed
+
+- Library: `em_quantify_grouped` stops at `QuantOptions::max_iter`. When it reached the limit before it converged, it did one
+  update too many and set tiny abundances to zero; a limit of zero also ran an update. Contributed by cheezeeerd in
+  [#4](https://github.com/deminden/kallistors/pull/4).
+
+The command line and its results are unchanged.
+
 ## 0.9.1
 
 See the [0.9.1 release notes](docs/releases/0.9.1.md).
