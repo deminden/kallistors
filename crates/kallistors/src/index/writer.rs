@@ -15,13 +15,8 @@ use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 
-use croaring_sys::{
-    roaring_bitmap_add_many, roaring_bitmap_add_range, roaring_bitmap_create, roaring_bitmap_free,
-    roaring_bitmap_portable_serialize, roaring_bitmap_portable_size_in_bytes,
-    roaring_bitmap_run_optimize, roaring_bitmap_serialize, roaring_bitmap_size_in_bytes,
-};
-
 use super::bifrost::wyhash;
+use super::bitmap::{self, Runs};
 use super::graph_build::{BuildGraph, NodeBlock, NodePayload, encode_kmer};
 use crate::{Error, Result};
 
@@ -307,7 +302,7 @@ fn write_prefixed_bitmap<const RUN: bool>(out: &mut Vec<u8>, values: &[u32]) -> 
             out.extend_from_slice(&(value as u16).to_le_bytes());
         }
     } else {
-        let bitmap = serialize_roaring(values, run_optimize, false)?;
+        let bitmap = bitmap::encode(values, if RUN { Runs::Smaller } else { Runs::Never }, false);
         write_u64(out, bitmap.len() as u64)?;
         out.write_all(&bitmap)?;
     }
@@ -323,14 +318,15 @@ fn write_transcript_metadata<W: Write>(writer: &mut W, graph: &BuildGraph) -> Re
         write_u64(writer, name.len() as u64)?;
         writer.write_all(name.as_bytes())?;
     }
-    let onlist = serialize_roaring_range(graph.transcript_names.len() as u32)?;
+    let transcripts: Vec<u32> = (0..graph.transcript_names.len() as u32).collect();
+    let onlist = bitmap::encode(&transcripts, Runs::NotLarger, true);
     write_u64(writer, onlist.len() as u64)?;
     writer.write_all(&onlist)?;
     Ok(())
 }
 
 fn write_bitcontainer(out: &mut Vec<u8>, values: &[u32]) -> Result<()> {
-    let bitmap = serialize_roaring(values, true, true)?;
+    let bitmap = bitmap::encode(values, Runs::Smaller, true);
     write_u64(
         out,
         ((bitmap.len() as u64) << SHIFT_MASK_BITS) | FLAG_PTR_BITMAP,
@@ -404,60 +400,6 @@ fn pack_sixteen(bases: &[u8]) -> Option<[u8; 4]> {
             vgetq_lane_u32::<3>(groups) as u8,
         ])
     }
-}
-
-fn serialize_roaring(values: &[u32], run_optimize: bool, portable: bool) -> Result<Vec<u8>> {
-    let ptr = unsafe { roaring_bitmap_create() };
-    if ptr.is_null() {
-        return Err(Error::InvalidFormat(
-            "failed to create roaring bitmap".into(),
-        ));
-    }
-    if !values.is_empty() {
-        unsafe {
-            roaring_bitmap_add_many(ptr, values.len(), values.as_ptr());
-        }
-    }
-    if run_optimize {
-        unsafe {
-            roaring_bitmap_run_optimize(ptr);
-        }
-    }
-    let size = if portable {
-        unsafe { roaring_bitmap_portable_size_in_bytes(ptr) }
-    } else {
-        unsafe { roaring_bitmap_size_in_bytes(ptr) }
-    };
-    let mut out = vec![0u8; size];
-    unsafe {
-        if portable {
-            roaring_bitmap_portable_serialize(ptr, out.as_mut_ptr().cast());
-        } else {
-            roaring_bitmap_serialize(ptr, out.as_mut_ptr().cast());
-        }
-        roaring_bitmap_free(ptr);
-    }
-    Ok(out)
-}
-
-fn serialize_roaring_range(end: u32) -> Result<Vec<u8>> {
-    let ptr = unsafe { roaring_bitmap_create() };
-    if ptr.is_null() {
-        return Err(Error::InvalidFormat(
-            "failed to create roaring bitmap".into(),
-        ));
-    }
-    unsafe {
-        roaring_bitmap_add_range(ptr, 0, u64::from(end));
-        roaring_bitmap_run_optimize(ptr);
-    }
-    let size = unsafe { roaring_bitmap_portable_size_in_bytes(ptr) };
-    let mut out = vec![0u8; size];
-    unsafe {
-        roaring_bitmap_portable_serialize(ptr, out.as_mut_ptr().cast());
-        roaring_bitmap_free(ptr);
-    }
-    Ok(out)
 }
 
 fn write_kmer_word<W: Write>(writer: &mut W, word: u64) -> Result<()> {

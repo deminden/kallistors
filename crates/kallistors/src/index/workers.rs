@@ -24,6 +24,8 @@ impl IndexWorkers {
         Ok(Self { owned, threads })
     }
 
+    /// Return freed blocks of the mimalloc heaps to the system.
+    #[cfg(feature = "mimalloc")]
     pub(super) fn collect_unused<T>(&self, allocation: &[T]) {
         // SAFETY: this predicate accepts any live pointer and transfers no
         // ownership. System-allocator hosts must not initialize worker heaps.
@@ -48,6 +50,9 @@ impl IndexWorkers {
             collect();
         }
     }
+
+    #[cfg(not(feature = "mimalloc"))]
+    pub(super) fn collect_unused<T>(&self, _allocation: &[T]) {}
 
     pub(super) fn install<R: Send>(&self, operation: impl FnOnce() -> R + Send) -> R {
         match &self.owned {

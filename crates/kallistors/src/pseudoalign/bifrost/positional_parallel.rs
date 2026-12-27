@@ -4,24 +4,6 @@ use crate::Result;
 use rayon::prelude::*;
 use std::io::{BufRead, Seek};
 use std::ops::Range;
-// The pinned C library's x86 ISA cache is atomic on C11 platforms, but
-// its MSVC/nonatomic fallback also needs serial initialization before these
-// decoder tasks. The C entry point takes no pointers or ownership.
-#[cfg(target_arch = "x86_64")]
-pub(super) fn prepare_decoder_isa() {
-    unsafe extern "C" {
-        fn croaring_hardware_support() -> std::ffi::c_int;
-    }
-    static INIT: std::sync::Once = std::sync::Once::new();
-    INIT.call_once(|| {
-        // SAFETY: linked croaring-sys5.2.2 declares this no-argument C function
-        // on x86-64; it returns CPU feature flags and has no caller preconditions.
-        // Finish ISA-cache initialization before any new parallel decode task.
-        let _ = unsafe { croaring_hardware_support() };
-    });
-}
-#[cfg(not(target_arch = "x86_64"))]
-pub(super) fn prepare_decoder_isa() {}
 const RAW_BYTES: usize = 64 * 1024 * 1024;
 const FRAMES: usize = 1 << 16;
 const TASK: usize = 1 << 12;
@@ -78,7 +60,6 @@ pub(super) fn read_prefix<R: BufRead + Seek>(
     pool: &rayon::ThreadPool,
     target: &mut EcBlocksBuilder,
 ) -> Result<()> {
-    prepare_decoder_isa();
     read_prefix_limited(
         reader,
         nodes,

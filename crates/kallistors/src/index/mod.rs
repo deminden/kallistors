@@ -588,7 +588,7 @@ pub(crate) fn read_sparse_vector_ec<R: Read>(reader: &mut R) -> Result<Vec<u32>>
     let roaring_size = read_u64_le(reader)? as usize;
     let mut buf = vec![0u8; roaring_size];
     reader.read_exact(&mut buf)?;
-    let ids = unsafe { deserialize_roaring_to_vec(&buf) }
+    let ids = deserialize_roaring_to_vec(&buf)
         .ok_or_else(|| Error::InvalidFormat("failed to deserialize roaring bitmap".into()))?;
 
     let v_size = read_u64_le(reader)? as usize;
@@ -626,7 +626,7 @@ fn read_bitmap_slice<'a>(reader: &mut Cursor<&'a [u8]>) -> Result<&'a [u8]> {
 pub(crate) fn read_sparse_vector_with_positions(
     reader: &mut Cursor<&[u8]>,
 ) -> Result<(EcIds, PositionSets)> {
-    let ids = unsafe { deserialize_roaring_to_ecids(read_bitmap_slice(reader)?) }
+    let ids = deserialize_roaring_to_ecids(read_bitmap_slice(reader)?)
         .ok_or_else(|| Error::InvalidFormat("failed to deserialize roaring bitmap".into()))?;
     let v_size = read_u64_le(reader)? as usize;
     if ids.len() == v_size
@@ -698,14 +698,14 @@ fn deserialize_position_set(buf: &[u8]) -> Option<PositionSet> {
         [1, 1, 0, 0, 0, a, b, c, d, ..] => {
             Some(PositionSet::Single(u32::from_le_bytes([*a, *b, *c, *d])))
         }
-        _ => unsafe { deserialize_roaring_to_vec(buf) }.map(PositionSet::from_values),
+        _ => deserialize_roaring_to_vec(buf).map(PositionSet::from_values),
     }
 }
 
 // Positional EC ownership is immutable. Native tiny sets can construct their
 // exact boxed payload directly; duplicate/unsorted, portable and other arrays
 // retain the existing decoder and all of its set/error/trailing semantics.
-unsafe fn deserialize_roaring_to_box(buf: &[u8]) -> Option<Box<[u32]>> {
+fn deserialize_roaring_to_box(buf: &[u8]) -> Option<Box<[u32]>> {
     match buf {
         [1, 0, 0, 0, 0, ..] => return Some(Box::new([])),
         [1, 1, 0, 0, 0, a, b, c, d, ..] => {
@@ -728,13 +728,13 @@ unsafe fn deserialize_roaring_to_box(buf: &[u8]) -> Option<Box<[u32]>> {
         }
         _ => {}
     }
-    unsafe { deserialize_roaring_to_vec(buf) }.map(Vec::into_boxed_slice)
+    deserialize_roaring_to_vec(buf).map(Vec::into_boxed_slice)
 }
 
 // Keep native tiny ECs in the same-size inline representation instead of
 // allocating a separate box. Match the existing decoder's complete-prefix,
 // strict-order and trailing-byte policies; every other format retains it.
-unsafe fn deserialize_roaring_to_ecids(buf: &[u8]) -> Option<EcIds> {
+fn deserialize_roaring_to_ecids(buf: &[u8]) -> Option<EcIds> {
     #[cfg(target_pointer_width = "64")]
     match buf {
         [1, 1, 0, 0, 0, a, b, c, d, ..] => {
@@ -750,9 +750,7 @@ unsafe fn deserialize_roaring_to_ecids(buf: &[u8]) -> Option<EcIds> {
         }
         _ => {}
     }
-    // SAFETY: this is the existing bitmap decoder under its unchanged input
-    // contract. Enum conversion adds no unsafe storage or ownership handling.
-    unsafe { deserialize_roaring_to_box(buf) }.map(EcIds::from)
+    deserialize_roaring_to_box(buf).map(EcIds::from)
 }
 
 fn node_eof() -> Error {

@@ -449,7 +449,6 @@ fn read_rooms(
                 .push((task, fits.then_some(rooms)));
         }
     };
-    super::positional_parallel::prepare_decoder_isa();
     std::thread::scope(|scope| {
         let workers: Vec<_> = (0..threads.max(1)).map(|_| scope.spawn(work)).collect();
         workers.into_iter().try_for_each(|worker| {
@@ -595,7 +594,6 @@ pub fn load_with_tables(
 
     let next_task = AtomicUsize::new(0);
     let decoded: Mutex<Vec<(usize, OwnedEcBlocks)>> = Mutex::new(Vec::new());
-    super::positional_parallel::prepare_decoder_isa();
     let work = || -> Result<()> {
         let mut tables = File::open(&tables_path)?;
         loop {

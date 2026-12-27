@@ -33,36 +33,24 @@ fn direct_array_decode_equals_c_bitmap_set_semantics() {
             roaring_bitmap_free(bitmap);
             expected
         };
+        assert_eq!(deserialize_roaring_to_vec(&bytes).unwrap(), expected);
         assert_eq!(
-            unsafe { deserialize_roaring_to_vec(&bytes) }.unwrap(),
-            expected
-        );
-        assert_eq!(
-            unsafe { deserialize_roaring_to_box(&bytes) }
-                .unwrap()
-                .as_ref(),
+            deserialize_roaring_to_box(&bytes).unwrap().as_ref(),
             expected.as_slice()
         );
         bytes.extend_from_slice(&[19, 7, 3]);
+        assert_eq!(deserialize_roaring_to_vec(&bytes).unwrap(), expected);
         assert_eq!(
-            unsafe { deserialize_roaring_to_vec(&bytes) }.unwrap(),
-            expected
-        );
-        assert_eq!(
-            unsafe { deserialize_roaring_to_box(&bytes) }
-                .unwrap()
-                .as_ref(),
+            deserialize_roaring_to_box(&bytes).unwrap().as_ref(),
             expected.as_slice()
         );
         assert_eq!(
-            unsafe { deserialize_roaring_to_ecids(&bytes) }
-                .unwrap()
-                .as_ref(),
+            deserialize_roaring_to_ecids(&bytes).unwrap().as_ref(),
             expected.as_slice()
         );
         let canonical_len = bytes.len() - 3;
         assert_eq!(
-            unsafe { deserialize_roaring_to_ecids(&bytes[..canonical_len]) }
+            deserialize_roaring_to_ecids(&bytes[..canonical_len])
                 .unwrap()
                 .as_ref(),
             expected.as_slice()
@@ -79,10 +67,10 @@ fn direct_array_decode_equals_c_bitmap_set_semantics() {
         vec![1, 1, 0, 0, 0],
         vec![1, 2, 0, 0, 0, 5, 0, 0, 0],
     ] {
-        assert!(unsafe { deserialize_roaring_to_vec(&bytes) }.is_none());
+        assert!(deserialize_roaring_to_vec(&bytes).is_none());
         assert!(deserialize_position_set(&bytes).is_none());
-        assert!(unsafe { deserialize_roaring_to_box(&bytes) }.is_none());
-        assert!(unsafe { deserialize_roaring_to_ecids(&bytes) }.is_none());
+        assert!(deserialize_roaring_to_box(&bytes).is_none());
+        assert!(deserialize_roaring_to_ecids(&bytes).is_none());
     }
 }
 
@@ -128,7 +116,7 @@ fn slice_blocks_match_generic_blocks_and_preserve_existing_prefix() {
         let mut actual = Vec::new();
         read_block_array_slice(&bytes, |lb, ub, bitmap| {
             let mut ids = vec![9, 9];
-            unsafe { append_roaring_to_vec(bitmap, &mut ids) }.unwrap();
+            append_roaring_to_vec(bitmap, &mut ids).unwrap();
             assert_eq!(&ids[..2], &[9, 9]);
             actual.push((lb, ub, ids[2..].to_vec()));
             Ok(())
@@ -138,7 +126,7 @@ fn slice_blocks_match_generic_blocks_and_preserve_existing_prefix() {
         for cut in [0, bytes.len() - 1] {
             let old = read_block_array_blocks(&mut Cursor::new(&bytes[..cut]));
             let new = read_block_array_slice(&bytes[..cut], |_, _, bitmap| {
-                unsafe { deserialize_roaring_to_vec(bitmap) }.ok_or_else(|| {
+                deserialize_roaring_to_vec(bitmap).ok_or_else(|| {
                     Error::InvalidFormat("failed to deserialize roaring bitmap".into())
                 })?;
                 Ok(())

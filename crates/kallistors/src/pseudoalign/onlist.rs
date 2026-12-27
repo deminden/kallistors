@@ -131,7 +131,7 @@ fn read_bitmap<R: Read>(reader: &mut R, count: usize) -> Result<Option<Vec<bool>
     }
     let mut buf = vec![0; size as usize];
     reader.read_exact(&mut buf)?;
-    let vals = unsafe { deserialize_roaring_to_vec(&buf) }
+    let vals = deserialize_roaring_to_vec(&buf)
         .ok_or_else(|| Error::InvalidFormat("invalid onlist bitmap".into()))?;
     let mut onlist = vec![false; count];
     for v in vals {

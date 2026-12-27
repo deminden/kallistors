@@ -325,10 +325,9 @@ impl FlatEcIndex {
         })?;
         crate::index::read_block_array_slice(blocks, |lb, ub, bitmap| {
             let start = self.ec_values.len();
-            unsafe { crate::index::append_roaring_to_vec(bitmap, &mut self.ec_values) }
-                .ok_or_else(|| {
-                    Error::InvalidFormat("failed to deserialize roaring bitmap".into())
-                })?;
+            crate::index::append_roaring_to_vec(bitmap, &mut self.ec_values).ok_or_else(|| {
+                Error::InvalidFormat("failed to deserialize roaring bitmap".into())
+            })?;
             self.finish_ec_block(lb, ub, start);
             Ok(())
         })?;

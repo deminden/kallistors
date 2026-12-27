@@ -871,7 +871,7 @@ pub fn read_bitcontainer_values<R: Read>(reader: &mut R) -> Result<Vec<u32>> {
             let expected_sz = (set_bits >> SHIFT_MASK_BITS) as usize;
             let mut buf = vec![0u8; expected_sz];
             reader.read_exact(&mut buf)?;
-            let vals = unsafe { deserialize_roaring_to_vec(&buf) }
+            let vals = deserialize_roaring_to_vec(&buf)
                 .ok_or_else(|| Error::InvalidFormat("invalid roaring bitmap".into()))?;
             Ok(vals)
         }
