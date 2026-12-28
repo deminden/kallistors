@@ -95,6 +95,11 @@ struct Layout {
 }
 
 impl Layout {
+    /// Whether it is worth finding settled rows.
+    fn settles(&self) -> bool {
+        self.component.edges >= settled::EDGES
+    }
+
     /// Reads of a sample in this component.
     fn total(&self, reads: &[u32]) -> f64 {
         let own = self.single.iter().map(|&at| u64::from(reads[at as usize]));
@@ -219,12 +224,14 @@ impl<const K: usize> State<K> {
         let moving = refs(&mut self.moving.iter().map(|m| &m.unit));
         self.sorted = moving * 4 < all * 3;
         self.compare_at = self.age + settled::PERIOD;
-        let units = self.moving.iter().map(|m| &m.unit);
-        settled::regions(
-            units,
-            &mut self.moving_regions,
-            component.region_units.len(),
-        );
+        if component.parallel {
+            let units = self.moving.iter().map(|m| &m.unit);
+            settled::regions(
+                units,
+                &mut self.moving_regions,
+                component.region_units.len(),
+            );
+        }
     }
 
     /// Put a sample into a lane, or nothing.
@@ -466,17 +473,46 @@ fn alone<const K: usize>(
     let c = &layout.component;
     let mut acc = vec![[0.0; K]; c.targets.len().next_multiple_of(SPAN)];
     let mut sums = Vec::new();
+    // SAFETY of all calls: `pack` and `select` keep references below the
+    // number of patterns.
     loop {
-        acc.fill([0.0; K]);
-        for ((unit, counts), scales) in c.units.iter().zip(&state.counts).zip(&mut state.scales) {
-            // SAFETY: `pack` keeps references below the number of patterns.
-            unsafe { collect(unit, &state.x, counts, &mut sums, scales) };
-            scatter(&unit.patterns, scales, 0, &mut acc);
+        if state.round == Round::Partial {
+            acc[..state.settled.len()].copy_from_slice(&state.settled);
+            for m in &mut state.moving {
+                unsafe { collect(&m.unit, &state.x, &m.counts, &mut sums, &mut m.scales) };
+                scatter(&m.unit.patterns, &m.scales, 0, &mut acc);
+            }
+        } else {
+            acc.fill([0.0; K]);
+            let units = c.units.iter().zip(&state.counts);
+            for ((unit, counts), scales) in units.zip(&mut state.scales) {
+                unsafe { collect(unit, &state.x, counts, &mut sums, scales) };
+                scatter(&unit.patterns, scales, 0, &mut acc);
+            }
+        }
+        let compared = state.round == Round::Compared;
+        if compared {
+            state.before.clone_from(&state.x);
         }
         let changed = apply(&mut state.x, &acc, &state.single, &c.inverse);
         if !state.turn(changed, layout, plan, next, out) {
             return;
         }
+        if !layout.settles() {
+            continue;
+        }
+        if compared {
+            state.moving.resize_with(c.units.len(), Default::default);
+            acc.fill([0.0; K]);
+            for ((unit, counts), m) in c.units.iter().zip(&state.counts).zip(&mut state.moving) {
+                m.select(unit, counts, &state.before, &state.x);
+                scatter(&unit.patterns, &m.settled, 0, &mut acc);
+            }
+            state.settled.clear();
+            state.settled.extend_from_slice(&acc[..state.x.len()]);
+            state.sorted(c);
+        }
+        state.schedule();
     }
 }
 
@@ -665,7 +701,7 @@ fn run(layout: &Layout, plan: &Plan, out: &[team::Shared<f64>]) {
         // Rows settle together if samples start together, which counts in a
         // large component. In others, a lane goes on with the next sample.
         let width = (1 << (samples - start).ilog2()).min(16);
-        let end = if layout.component.parallel {
+        let end = if layout.settles() {
             start + width
         } else {
             samples

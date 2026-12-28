@@ -10,6 +10,8 @@
 use super::replicates::{Lanes, Real, gather};
 use super::*;
 
+/// Edges of the smallest component that this pays for.
+pub(super) const EDGES: usize = 1000;
 /// First comparison, and rounds between comparisons.
 pub(super) const FIRST: usize = 100;
 pub(super) const PERIOD: usize = 32;
