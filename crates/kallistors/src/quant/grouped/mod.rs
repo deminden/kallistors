@@ -21,8 +21,6 @@ mod component;
 mod kernel;
 mod pack;
 mod replicates;
-mod resample;
-mod settled;
 mod team;
 
 use component::{Component, Scratch, build};

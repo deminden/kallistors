@@ -8,7 +8,7 @@
 //! and only the others are computed in every round. The same holds for groups
 //! of transcripts that hardly differ and have no moving rows.
 
-use super::replicates::{Lanes, Real, gather};
+use super::lanes::{Lanes, Real, gather};
 use super::*;
 
 /// Edges of the smallest component that this pays for.
@@ -16,8 +16,8 @@ pub(super) const EDGES: usize = 1000;
 /// First comparison, and rounds between comparisons.
 pub(super) const FIRST: usize = 100;
 pub(super) const PERIOD: usize = 32;
-/// Complete rounds before a comparison. They catch up with what
-/// settled rows left out, which must not pass for movement.
+/// Complete rounds before a comparison. They catch up with what settled
+/// rows left out, which must not pass for movement.
 pub(super) const BEFORE: usize = 2;
 /// Relative change of a denominator in one round that keeps a row moving. In
 /// a period, a settled one changes by a third of a percent at most. Samples
@@ -53,7 +53,7 @@ impl<const K: usize> Moving<K> {
         self.counts.clear();
         self.settled.clear();
         self.settled.resize(unit.patterns.len(), [0.0; K]);
-        // Number of each pattern among those of moving rows, plus one.
+        // Number of each pattern among those of moving rows.
         let mut number = vec![0u32; unit.patterns.len()];
         let mut refs = unit.refs.as_slice();
         let mut each = counts.iter();
@@ -72,7 +72,9 @@ impl<const K: usize> Moving<K> {
                 }
                 let mut moves = false;
                 for k in 0..K {
-                    moves |= (count[k] > 0) & ((is[k] - was[k]).abs() > MOVES * is[k]);
+                    let moved = (is[k] - was[k]).abs() > MOVES * is[k];
+                    // A lane that was emptied has no mass.
+                    moves |= (count[k] > 0) & (is[k] > 0.0) & moved;
                 }
                 if moves {
                     self.counts.push(*count);
