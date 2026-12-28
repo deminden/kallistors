@@ -700,7 +700,10 @@ fn run(layout: &Layout, plan: &Plan, out: &[team::Shared<f64>]) {
     while start < samples {
         // Rows settle together if samples start together, which counts in a
         // large component. In others, a lane goes on with the next sample.
-        let width = (1 << (samples - start).ilog2()).min(16);
+        // A row moves if it does so in any lane, and the lanes of a very large
+        // component do not fit the cache: fewer are faster there.
+        let most = if layout.component.parallel { 8 } else { 16 };
+        let width = (1 << (samples - start).ilog2()).min(most);
         let end = if layout.settles() {
             start + width
         } else {
