@@ -11,12 +11,12 @@ use super::replicates::{Lanes, Real, gather};
 use super::*;
 
 /// First comparison, and rounds between comparisons.
-pub(super) const FIRST: usize = 150;
-pub(super) const PERIOD: usize = 64;
+pub(super) const FIRST: usize = 100;
+pub(super) const PERIOD: usize = 32;
 /// Relative change of a denominator in one round that keeps a row moving. In
-/// a period, a settled one changes by less than a thousandth. Samples stop
-/// when no transcript changes by more than a hundredth in one round.
-const MOVES: Real = 1e-5;
+/// a period, a settled one changes by a third of a percent at most. Samples
+/// stop when no transcript changes by more than one percent in one round.
+const MOVES: Real = 1e-4;
 
 /// The rows of a unit that are not settled.
 #[derive(Default)]
