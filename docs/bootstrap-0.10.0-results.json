@@ -280,6 +280,74 @@
     "cpu_seconds": 27.07,
     "peak_rss_gib": 1.305
    }
+  ],
+  "muscle-PE-t8-b30": [
+   {
+    "wall_seconds": 2.83,
+    "cpu_seconds": 22.69,
+    "peak_rss_gib": 1.714
+   },
+   {
+    "wall_seconds": 2.67,
+    "cpu_seconds": 22.08,
+    "peak_rss_gib": 1.703
+   },
+   {
+    "wall_seconds": 2.63,
+    "cpu_seconds": 21.83,
+    "peak_rss_gib": 1.713
+   }
+  ],
+  "muscle-PE-t1-b30": [
+   {
+    "wall_seconds": 24.72,
+    "cpu_seconds": 24.72,
+    "peak_rss_gib": 1.304
+   },
+   {
+    "wall_seconds": 24.78,
+    "cpu_seconds": 24.79,
+    "peak_rss_gib": 1.305
+   },
+   {
+    "wall_seconds": 24.84,
+    "cpu_seconds": 24.84,
+    "peak_rss_gib": 1.305
+   }
+  ],
+  "muscle-SE-t8-b30": [
+   {
+    "wall_seconds": 2.07,
+    "cpu_seconds": 16.46,
+    "peak_rss_gib": 1.733
+   },
+   {
+    "wall_seconds": 2.05,
+    "cpu_seconds": 16.49,
+    "peak_rss_gib": 1.736
+   },
+   {
+    "wall_seconds": 2.1,
+    "cpu_seconds": 16.61,
+    "peak_rss_gib": 1.743
+   }
+  ],
+  "muscle-SE-t1-b30": [
+   {
+    "wall_seconds": 15.77,
+    "cpu_seconds": 15.78,
+    "peak_rss_gib": 1.512
+   },
+   {
+    "wall_seconds": 15.74,
+    "cpu_seconds": 15.75,
+    "peak_rss_gib": 1.512
+   },
+   {
+    "wall_seconds": 15.8,
+    "cpu_seconds": 15.81,
+    "peak_rss_gib": 1.513
+   }
   ]
  },
  "kallistors_0_9_2": {

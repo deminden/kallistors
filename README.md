@@ -7,6 +7,8 @@ A high-performance Rust implementation of kallisto-style pseudoalignment and RNA
 - **Fastest measured full quantification**: on the GENCODE v50 datasets at eight threads, paired-end
   quantification is **21–29× faster** and single-end **38–56× faster** than original kallisto, and
   **7.9–23.3× faster** than Salmon and piscem + piscem-infer.
+- **Bootstraps in seconds**: with 30 bootstrap samples, quantification of a muscle library is **114×** (paired-end)
+  and **152×** (single-end) **faster** than original kallisto at eight threads.
 - **From transcriptome to nascent RNA with the same commands**: on the much larger mature-plus-nascent
   reference it is **10.4–14.9× faster** than original kallisto.
 - **Single-cell**: 10x PBMC reads to a gene matrix **6.1× faster** than with original kallisto.
@@ -24,9 +26,9 @@ reads and reference target sets. Read results use one warmup and
 the median of three runs. Ratios are **comparator time / kallistors time**; above 1 means
 kallistors finished sooner. Peak RSS is shown as **kallistors / comparator** in GiB.
 
-kallistors is **version 0.8.1** in all rows. Later versions do not change the
-results or speed of `quant` without bootstraps, `bus` and `index`, so these times were not measured again. Salmon, piscem and alevin-fry were measured earlier, with
-kallistors 0.6.0 on the same machine, and were not rerun.
+kallistors is **version 0.8.1** in all rows. Later versions do not change the results or speed of `quant`
+without bootstraps, `bus` and `index`, so these times were not measured again. Salmon, piscem and
+alevin-fry were measured earlier, with kallistors 0.6.0 on the same machine, and were not rerun.
 
 GENCODE quantification ranges cover the muscle and fibroblast libraries; mature-plus-nascent
 quantification uses TT-seq. PE means paired-end; SE uses R1 only. Each row includes the complete
@@ -65,14 +67,17 @@ Mapping-only results have separate tables in the
 Compared with original **kallisto 0.52.0**, using the same prepared reads and original-built
 indexes. Times below are **kallistors / original** in seconds; RSS is peak memory usage.
 Bulk timings cover the full quantification command, including loading and output.
-PBMC includes the same downstream bustools matrix pipeline. All kallistors times are from 0.8.1, with
-[individual runs](docs/quantification-0.8.1-results.json). The kallisto times for GENCODE at 8 threads
+PBMC includes the same downstream bustools matrix pipeline. The rows with bootstraps are from
+kallistors 0.10.0 ([individual runs](docs/bootstrap-0.10.0-results.json)), all other kallistors times from 0.8.1
+([individual runs](docs/quantification-0.8.1-results.json)). The kallisto times for GENCODE at 8 threads without bootstraps
 were measured with 0.8.0, the others with 0.6.0, all on the same machine.
 
 | Workload | 1 thread, s · current / original | 8 threads, s · current / original | 1-thread time ratio | 8-thread time ratio · original/current | 8-thread peak RSS, GiB · current / original |
 | --- | --- | --- | --- | --- | --- |
 | Muscle · PE | 21.86 / 101.37 | 1.94 / 41.26 | 4.64× | 21.27× | 1.72 / 2.55 |
 | Muscle · SE | 12.03 / 164.56 | 1.29 / 49.14 | 13.68× | 38.09× | 1.75 / 2.51 |
+| Muscle · PE · 30 bootstraps | 24.78 / 879.61 | 2.67 / 303.66 | 35.50× | 113.7× | 1.71 / 3.13 |
+| Muscle · SE · 30 bootstraps | 15.77 / 934.42 | 2.07 / 313.83 | 59.25× | 151.6× | 1.74 / 3.09 |
 | Airway · PE | 70.53 / 315.29 | 5.82 / 165.89 | 4.47× | 28.50× | 1.92 / 2.83 |
 | Airway · SE | 41.45 / 1011.02 | 4.00 / 223.40 | 24.39× | 55.85× | 1.99 / 2.80 |
 | Fibroblast · PE | 139.74 / 536.59 | 8.53 / 189.75 | 3.84× | 22.25× | 1.94 / 2.79 |
