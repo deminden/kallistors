@@ -5,7 +5,8 @@
 //! rows are constant, and with them what the rows contribute. Two consecutive
 //! rounds are compared from time to time. Rows whose denominators hardly
 //! differ are settled: their contributions are kept until the next comparison,
-//! and only the others are computed in every round. All transcripts are.
+//! and only the others are computed in every round. The same holds for groups
+//! of transcripts that hardly differ and have no moving rows.
 
 use super::replicates::{Lanes, Real, gather};
 use super::*;
@@ -108,6 +109,38 @@ impl<const K: usize> Moving<K> {
             .for_each(|r| *r = number[*r as usize] as u16);
         self.scales.clear();
         self.scales.resize(moving.patterns.len(), [0.0; K]);
+    }
+}
+
+/// Ranges of a region's transcripts that have moving rows or move themselves.
+/// `rows` tells the first for each group.
+pub(super) fn moving_ranges<const K: usize>(
+    rows: &[bool; REGION],
+    before: &[Lanes<K>],
+    after: &[Lanes<K>],
+    inverse: &[f64],
+    ranges: &mut Vec<(u16, u16)>,
+) {
+    ranges.clear();
+    let groups = before.chunks(SPAN).zip(after.chunks(SPAN));
+    for (group, ((before, after), inverse)) in groups.zip(inverse.chunks(SPAN)).enumerate() {
+        let mut moves = rows[group];
+        for ((was, is), &inverse) in before.iter().zip(after).zip(inverse) {
+            // A transcript that fades away and will end as zero can wait.
+            let tiny = (ALPHA_LIMIT / 10.0 * inverse) as Real;
+            for k in 0..K {
+                let change = is[k] - was[k];
+                moves |= (change.abs() > MOVES * is[k]) & ((is[k] > tiny) | (change > 0.0));
+            }
+        }
+        if !moves {
+            continue;
+        }
+        let (start, end) = (group * SPAN, group * SPAN + after.len());
+        match ranges.last_mut() {
+            Some((_, last)) if *last as usize == start => *last = end as u16,
+            _ => ranges.push((start as u16, end as u16)),
+        }
     }
 }
 

@@ -152,6 +152,8 @@ struct State<const K: usize> {
     moving_regions: Vec<Vec<(u32, u32)>>,
     /// What the settled rows add to each transcript.
     settled: Vec<Lanes<K>>,
+    /// Transcripts of each region that are not settled.
+    ranges: Vec<Vec<(u16, u16)>>,
     /// `x` before the last round, if it is compared.
     before: Vec<Lanes<K>>,
 }
@@ -200,6 +202,7 @@ impl<const K: usize> State<K> {
             moving: Vec::new(),
             moving_regions: Vec::new(),
             settled: Vec::new(),
+            ranges: Vec::new(),
             before: Vec::new(),
         }
     }
@@ -297,6 +300,7 @@ impl<const K: usize> State<K> {
             moving: Vec::new(),
             moving_regions: Vec::new(),
             settled: Vec::new(),
+            ranges: Vec::new(),
             before: Vec::new(),
         }
     }
@@ -583,22 +587,41 @@ fn together<const K: usize>(
                 // otherwise in this phase.
                 let x = unsafe { x.part(region, REGION * SPAN) };
                 let mut acc = [[0.0; K]; REGION * SPAN];
+                let (single, inverse) = (&state.single[at..], &c.inverse[at..]);
+                let mut moved = [false; K];
                 if round == Round::Partial {
-                    acc[..x.len()].copy_from_slice(&state.settled[at..][..x.len()]);
+                    let ranges = &state.ranges[region];
+                    let ranges = ranges.iter().map(|&(a, b)| usize::from(a)..usize::from(b));
+                    for range in ranges.clone() {
+                        acc[range.clone()].copy_from_slice(&state.settled[at..][range]);
+                    }
                     let unit = |u: usize| {
                         let m = &state.moving[u];
                         (&raw const m.unit, &raw const m.scales)
                     };
                     add(region, &state.moving_regions, &unit, &mut acc);
+                    for range in ranges {
+                        let x = &mut x[range.clone()];
+                        let some = apply(
+                            x,
+                            &acc[range.clone()],
+                            &single[range.clone()],
+                            &inverse[range],
+                        );
+                        moved
+                            .iter_mut()
+                            .zip(some)
+                            .for_each(|(all, some)| *all |= some);
+                    }
                 } else {
                     let unit = |u: usize| (&raw const c.units[u], &raw const state.scales[u]);
                     add(region, &c.region_units, &unit, &mut acc);
+                    if round == Round::Compared {
+                        // SAFETY: as for `x`.
+                        unsafe { before.part(region, REGION * SPAN) }.copy_from_slice(x);
+                    }
+                    moved = apply(x, &acc, single, inverse);
                 }
-                if round == Round::Compared {
-                    // SAFETY: as for `x`.
-                    unsafe { before.part(region, REGION * SPAN) }.copy_from_slice(x);
-                }
-                let moved = apply(x, &acc, &state.single[at..], &c.inverse[at..]);
                 for (changed, moved) in changed.iter().zip(moved) {
                     if moved {
                         changed.store(true, Ordering::Relaxed);
@@ -619,6 +642,7 @@ fn together<const K: usize>(
                         state.before.resize(state.x.len(), [0.0; K]);
                         state.settled.resize(state.x.len(), [0.0; K]);
                         state.moving.resize_with(c.units.len(), Default::default);
+                        state.ranges.resize(c.region_units.len(), Vec::new());
                     }
                 }
             });
@@ -641,9 +665,23 @@ fn together<const K: usize>(
                 state.schedule();
             });
             let settled = team::Shared::of(&state.settled);
+            let ranges = team::Shared::of(&state.ranges);
             region_claims.each(member, |region| {
                 // SAFETY: regions are claimed once.
-                let settled = unsafe { settled.part(region, REGION * SPAN) };
+                let (settled, ranges) = unsafe {
+                    let ranges = &mut ranges.part(region, 1)[0];
+                    (settled.part(region, REGION * SPAN), ranges)
+                };
+                let mut rows = [false; REGION];
+                for &(unit, start) in &state.moving_regions[region] {
+                    let patterns = &state.moving[unit as usize].unit.patterns[start as usize..];
+                    let groups = patterns.iter().map(|&p| (p >> 8) as usize);
+                    let here = groups.take_while(|group| group / REGION == region);
+                    here.for_each(|group| rows[group % REGION] = true);
+                }
+                let part = region * REGION * SPAN..region * REGION * SPAN + settled.len();
+                let (before, x) = (&state.before[part.clone()], &state.x[part.clone()]);
+                settled::moving_ranges(&rows, before, x, &c.inverse[part], ranges);
                 let mut acc = [[0.0; K]; REGION * SPAN];
                 let unit = |u: usize| (&raw const c.units[u], &raw const state.moving[u].settled);
                 add(region, &c.region_units, &unit, &mut acc);
