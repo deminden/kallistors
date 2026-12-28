@@ -251,11 +251,16 @@ fn hdf5_file_prepared_before_the_results_holds_the_same_datasets() {
             post_bias: None,
         };
         let (pending, right) = (result(0.0), result(1.0 / 3.0));
-        let output = |result| H5QuantOutput {
+        let samples: Vec<Vec<f64>> = (1..=3)
+            .map(|s| (0..targets).map(|i| (i % 97 * s) as f64 / 7.0).collect())
+            .collect();
+        let zeros = vec![pending.est_counts.as_slice(); 3];
+        let slices: Vec<_> = samples.iter().map(Vec::as_slice).collect();
+        let output = |result, bootstrap_est_counts| H5QuantOutput {
             target_names: &names,
             target_lengths: &lengths,
             result,
-            bootstrap_est_counts: &[],
+            bootstrap_est_counts,
             reads_processed: 7,
             fragment_length_hist: Some(&[1, 2, 3]),
             bias_observed: None,
@@ -265,17 +270,24 @@ fn hdf5_file_prepared_before_the_results_holds_the_same_datasets() {
             start_time: "now",
         };
         let (plain, prepared) = (dir.path().join("plain.h5"), dir.path().join("prepared.h5"));
-        write_abundance_h5(&plain, output(&right)).unwrap();
-        let Some(file) = PreparedH5::new(output(&pending)).unwrap() else {
+        write_abundance_h5(&plain, output(&right, &slices)).unwrap();
+        let Some(file) = PreparedH5::new(output(&pending, &zeros)).unwrap() else {
             assert!(targets <= 16_384);
             continue;
         };
-        file.write(&prepared, &right.est_counts).unwrap();
+        file.write(&prepared, &right.est_counts, &samples).unwrap();
         let size = |path| fs::metadata(path).unwrap().len();
-        assert!(size(&prepared) < size(&plain) + 4_000);
+        assert!(size(&prepared) < size(&plain) + 12_000);
         let files = [&plain, &prepared].map(|path| hdf5_pure::File::open(path).unwrap());
         let [plain, prepared] = &files;
-        for name in ["est_counts", "aux/eff_lengths", "aux/bias_normalized"] {
+        for name in [
+            "est_counts",
+            "aux/eff_lengths",
+            "aux/bias_normalized",
+            "bootstrap/bs0",
+            "bootstrap/bs1",
+            "bootstrap/bs2",
+        ] {
             let values = |file: &hdf5_pure::File| file.dataset(name).unwrap().read_f64().unwrap();
             assert_eq!(values(plain), values(prepared), "{name}");
         }

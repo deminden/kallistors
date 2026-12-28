@@ -1,9 +1,9 @@
 //! An abundance file whose estimated counts come last.
 //!
 //! Everything else in the file is known before the EM and takes much longer to
-//! compress than the counts. The prepared file has zeros in their place. Their
-//! compressed chunks are added at its end, and the dataset's chunk index is
-//! directed to them. HDF5 protects the index and the superblock with checksums:
+//! compress than the counts. The prepared file has zeros in their place, also
+//! for bootstrap samples. Their compressed chunks, made by all threads, are
+//! added at its end, and the chunk index of each dataset is directed to them. HDF5 protects the index and the superblock with checksums:
 //! they tell whether both are what this code takes them for.
 
 use std::fs;
@@ -13,6 +13,7 @@ use std::path::Path;
 
 use flate2::{Compression, write::ZlibEncoder};
 use hdf5_pure::{Chunk, File};
+use rayon::prelude::*;
 
 use super::hdf5::{CHUNK, H5QuantOutput, build_h5, h5_error};
 use crate::{Error, Result};
@@ -27,15 +28,21 @@ const INDEX_PREFIX: usize = 14;
 /// An abundance file that lacks only its estimated counts.
 pub struct PreparedH5 {
     bytes: Vec<u8>,
-    /// The chunk index of the counts, up to its checksum.
-    index: Range<usize>,
-    /// Bytes per chunk in the index: address, stored size and filter mask.
-    entry: usize,
+    /// Of the counts and of each bootstrap sample.
+    indexes: Vec<ChunkIndex>,
     targets: usize,
 }
 
+struct ChunkIndex {
+    /// Where the index is, up to its checksum.
+    bytes: Range<usize>,
+    /// Bytes per chunk: address, stored size and filter mask.
+    entry: usize,
+}
+
 impl PreparedH5 {
-    /// Prepare the file for `output`, whose estimated counts must be zeros.
+    /// Prepare the file for `output`, whose estimated counts, also those of
+    /// bootstrap samples, must be zeros.
     /// `None` with few targets or if the file has another structure than
     /// expected; it then has to be written as a whole.
     pub fn new(output: H5QuantOutput<'_>) -> Result<Option<Self>> {
@@ -44,57 +51,85 @@ impl PreparedH5 {
             // A single chunk has no index.
             return Ok(None);
         }
+        let samples = output.bootstrap_est_counts.len();
         let bytes = build_h5(output)?;
         let file = File::from_bytes(bytes.clone()).map_err(h5_error)?;
-        let chunks = file
-            .dataset("est_counts")
-            .and_then(|counts| counts.chunks())
+        let chunks = std::iter::once("est_counts".into())
+            .chain((0..samples).map(|i| format!("bootstrap/bs{i}")))
+            .map(|name| file.dataset(&name).and_then(|counts| counts.chunks()))
+            .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(h5_error)?;
         drop(file);
-        if chunks.len() != targets.div_ceil(CHUNK) {
+        if chunks.iter().any(|c| c.len() != targets.div_ceil(CHUNK)) {
             return Ok(None);
         }
         let superblock = bytes.starts_with(b"\x89HDF\r\n\x1a\n")
             && matches!(bytes.get(8..10), Some([2 | 3, 8]))
             && bytes[FILE_SIZE..][..8] == (bytes.len() as u64).to_le_bytes()
             && has_checksum(&bytes, 0..SUPERBLOCK_SUM);
-        let index = superblock.then(|| find_index(&bytes, &chunks)).flatten();
-        Ok(index.map(|(index, entry)| Self {
+        if !superblock {
+            return Ok(None);
+        }
+        let indexes: Option<Vec<_>> = chunks.iter().map(|c| find_index(&bytes, c)).collect();
+        Ok(indexes.map(|indexes| Self {
             bytes,
-            index,
-            entry,
+            indexes,
             targets,
         }))
     }
 
-    /// Add the counts and write the file.
-    pub fn write(mut self, path: &Path, est_counts: &[f64]) -> Result<()> {
-        if est_counts.len() != self.targets {
+    /// Add the counts, and those of each bootstrap sample, and write the file.
+    /// Runs on the current thread pool.
+    pub fn write(
+        mut self,
+        path: &Path,
+        est_counts: &[f64],
+        bootstrap_est_counts: &[Vec<f64>],
+    ) -> Result<()> {
+        let bootstraps = bootstrap_est_counts.iter().map(Vec::as_slice);
+        let datasets: Vec<&[f64]> = std::iter::once(est_counts).chain(bootstraps).collect();
+        if datasets.len() != self.indexes.len() || datasets.iter().any(|d| d.len() != self.targets)
+        {
             return Err(Error::InvalidFormat("HDF5 output: result size".into()));
         }
-        let mut raw = Vec::with_capacity(CHUNK * 8);
-        for (chunk, counts) in est_counts.chunks(CHUNK).enumerate() {
-            raw.clear();
-            raw.extend(counts.iter().flat_map(|count| count.to_le_bytes()));
-            // The last chunk is stored in full, too.
-            raw.resize(CHUNK * 8, 0);
-            let start = self.bytes.len();
-            let mut encoder = ZlibEncoder::new(&mut self.bytes, Compression::new(1));
-            encoder.write_all(&raw)?;
-            encoder.finish()?;
-            let size = (self.bytes.len() - start) as u64;
-            let at = self.index.start + INDEX_PREFIX + chunk * self.entry;
-            // Sizes are stored with as many bytes as the largest may need.
-            let place = &mut self.bytes[at..at + self.entry - 4];
-            place[..8].copy_from_slice(&(start as u64).to_le_bytes());
-            let width = place.len() - 8;
-            place[8..].copy_from_slice(&size.to_le_bytes()[..width]);
+        let chunks: Vec<&[f64]> = datasets.iter().flat_map(|d| d.chunks(CHUNK)).collect();
+        let packed = chunks
+            .into_par_iter()
+            .map_init(
+                || Vec::with_capacity(CHUNK * 8),
+                |raw, counts| {
+                    raw.clear();
+                    raw.extend(counts.iter().flat_map(|count| count.to_le_bytes()));
+                    // The last chunk is stored in full, too.
+                    raw.resize(CHUNK * 8, 0);
+                    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::new(1));
+                    encoder.write_all(raw)?;
+                    encoder.finish()
+                },
+            )
+            .collect::<std::io::Result<Vec<_>>>()?;
+        let mut end = self.bytes.len();
+        let indexes = std::mem::take(&mut self.indexes);
+        for (index, packed) in indexes
+            .iter()
+            .zip(packed.chunks(self.targets.div_ceil(CHUNK)))
+        {
+            for (chunk, packed) in packed.iter().enumerate() {
+                let at = index.bytes.start + INDEX_PREFIX + chunk * index.entry;
+                // Sizes are stored with as many bytes as the largest may need.
+                let place = &mut self.bytes[at..at + index.entry - 4];
+                place[..8].copy_from_slice(&(end as u64).to_le_bytes());
+                let width = place.len() - 8;
+                place[8..].copy_from_slice(&packed.len().to_le_bytes()[..width]);
+                end += packed.len();
+            }
+            self.sign(index.bytes.clone());
         }
-        self.sign(self.index.clone());
-        let size = self.bytes.len() as u64;
-        self.bytes[FILE_SIZE..][..8].copy_from_slice(&size.to_le_bytes());
+        self.bytes[FILE_SIZE..][..8].copy_from_slice(&(end as u64).to_le_bytes());
         self.sign(0..SUPERBLOCK_SUM);
-        fs::write(path, self.bytes)?;
+        let mut file = fs::File::create(path)?;
+        file.write_all(&self.bytes)?;
+        packed.iter().try_for_each(|chunk| file.write_all(chunk))?;
         Ok(())
     }
 
@@ -104,8 +139,8 @@ impl PreparedH5 {
     }
 }
 
-/// Where the index of `chunks` is, and how long its entries are.
-fn find_index(bytes: &[u8], chunks: &[Chunk]) -> Option<(Range<usize>, usize)> {
+/// The index of `chunks`.
+fn find_index(bytes: &[u8], chunks: &[Chunk]) -> Option<ChunkIndex> {
     let [first, second, ..] = chunks else {
         return None;
     };
@@ -118,7 +153,10 @@ fn find_index(bytes: &[u8], chunks: &[Chunk]) -> Option<(Range<usize>, usize)> {
         let entry = (13..=20)
             .find(|entry| bytes[at + entry..].starts_with(&second.address.to_le_bytes()))?;
         let index = start..at + chunks.len() * entry;
-        has_checksum(bytes, index.clone()).then_some((index, entry))
+        has_checksum(bytes, index.clone()).then_some(ChunkIndex {
+            bytes: index,
+            entry,
+        })
     })
 }
 

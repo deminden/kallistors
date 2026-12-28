@@ -457,11 +457,7 @@ impl QuantRun<'_> {
         // counts is known: a spare thread prepares both meanwhile.
         let prepare = || -> kallistors::Result<_> {
             let names = load_names()?;
-            let file = if !self.classic
-                && args.threads > 1
-                && !args.plaintext
-                && args.bootstrap_samples == 0
-            {
+            let file = if !args.classic && args.threads > 1 && !args.plaintext && !args.bias {
                 let targets = names.iter().map(String::as_str).collect::<Vec<_>>();
                 let pending = kallistors::quant::QuantResult {
                     est_counts: vec![0.0; targets.len()],
@@ -473,11 +469,12 @@ impl QuantRun<'_> {
                     )?,
                     post_bias: None,
                 };
+                let samples = vec![pending.est_counts.as_slice(); args.bootstrap_samples];
                 kallistors::quant::PreparedH5::new(self.h5_output(
                     &targets,
                     reference,
                     &pending,
-                    &[],
+                    &samples,
                     reads_processed,
                     fragment_length_hist.as_deref(),
                     None,
@@ -618,7 +615,17 @@ impl QuantRun<'_> {
             }
 
             if let Some(file) = prepared_h5 {
-                file.write(&out_dir.join("abundance.h5"), &result.est_counts)?;
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(if args.bootstrap_samples > 0 {
+                        args.threads
+                    } else {
+                        1
+                    })
+                    .build()?;
+                pool.install(|| {
+                    let path = out_dir.join("abundance.h5");
+                    file.write(&path, &result.est_counts, &bootstrap_counts)
+                })?;
             } else if !args.plaintext {
                 let h5_path = out_dir.join("abundance.h5");
                 let bootstrap_counts = bootstrap_counts
