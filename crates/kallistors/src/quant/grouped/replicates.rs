@@ -93,6 +93,21 @@ struct Layout {
     rows: Vec<usize>,
 }
 
+/// Number a unit's patterns by region, then by how many members they have. A
+/// region's patterns stay together, and the loops over members of patterns
+/// become predictable.
+fn sort_by_size(unit: &mut Unit) {
+    let key = |p: u32| ((p >> 8) / REGION as u32, (p & 255).count_ones(), p);
+    let mut order: Vec<u32> = (0..unit.patterns.len() as u32).collect();
+    order.sort_unstable_by_key(|&i| key(unit.patterns[i as usize]));
+    let mut rank = vec![0u16; order.len()];
+    for (new, &old) in order.iter().enumerate() {
+        rank[old as usize] = new as u16;
+    }
+    unit.refs.iter_mut().for_each(|r| *r = rank[*r as usize]);
+    unit.patterns.sort_unstable_by_key(|&p| key(p));
+}
+
 type Lanes<const K: usize> = [f64; K];
 
 /// `K` samples of one component.
@@ -505,7 +520,11 @@ impl Layouts {
     /// The order of the classes does not depend on the input's: those of one
     /// transcript come first, then the rows of each component as stored.
     fn new(input: &EcCountsInput, eff_lens: &[f64]) -> Self {
-        let (components, _) = build(input, eff_lens, 0.0, true, true);
+        let (mut components, _) = build(input, eff_lens, 0.0, true, true);
+        components
+            .par_iter_mut()
+            .flat_map(|c| &mut c.units)
+            .for_each(sort_by_size);
         let mut own: Vec<(u32, u32)> = input
             .ec_list
             .classes
