@@ -14,7 +14,7 @@ mature-plus-nascent RNA. The commands are the same for both references.
 Native release builds on the same Apple Silicon machine, eight requested threads, one warmup and the
 median of three measured runs. **Speedup = comparator wall time / kallistors wall time**.
 
-kallistors is version 0.8.1; versions 0.9.0 to 0.9.2 give the same results at the same speed. Salmon, piscem and alevin-fry, and kallisto on mature-plus-nascent RNA and
+kallistors is version 0.8.1; later versions give the same results at the same speed, except for bootstrap samples. Salmon, piscem and alevin-fry, and kallisto on mature-plus-nascent RNA and
 PBMC, were measured with kallistors 0.6.0 on the same machine.
 
 ### Full transcript quantification
@@ -116,7 +116,7 @@ for sequence-specific bias correction during quantification.
 
 ```toml
 [dependencies]
-kallistors = "0.9.2"
+kallistors = "0.10.0"
 ```
 
 The library exposes index construction/loading, pseudoalignment and transcript quantification.
@@ -134,6 +134,6 @@ outside the supported surface. Long-read filtering is available for BUS workflow
 - [Rust API examples](https://github.com/deminden/kallistors/blob/main/docs/development.md#using-the-rust-library)
 - [Supported behavior and compatibility limits](https://github.com/deminden/kallistors/blob/main/docs/compatibility.md)
 - [Match-cache memory settings](https://github.com/deminden/kallistors/blob/main/docs/match-cache.md)
-- [0.9.0 release notes](https://github.com/deminden/kallistors/blob/v0.9.0/docs/releases/0.9.0.md)
+- [0.10.0 release notes](https://github.com/deminden/kallistors/blob/v0.10.0/docs/releases/0.10.0.md)
 
 Licensed under the MIT License; see the included `LICENSE` file.

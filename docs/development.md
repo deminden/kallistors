@@ -468,7 +468,8 @@ See the benchmark guide for runnable commands, manifests, trimming and reporting
 | EC dumps, minimizer lookup and read traces | `pseudoalign/diagnostics/{ec_dump,minimizer,tracing,paired}.rs` |
 | Classic EM: scheduling and arithmetic | `quant/mod.rs` coordinates `quant/work.rs`; `quant/components.rs` groups independent components and `components/{scalar,parallel}.rs` schedule their exact updates |
 | Default EM | `quant/grouped/mod.rs` runs the rounds; `grouped/pack.rs` packs classes, `grouped/component.rs` finds, updates and splits components, `grouped/kernel.rs` holds the loops for each instruction set and `grouped/team.rs` the threads of a large component |
-| Fragment/bias models, input and bootstraps | `quant/{models,input,bootstrap}.rs`; `quant/bootstrap/sampling.rs` owns the shared exact sampling plan |
+| Bootstrap samples of the default EM | `quant/grouped/replicates/mod.rs` plans samples, `layout.rs` beside it orders the classes and `resample.rs` draws reads; `state.rs` holds samples side by side, `alone.rs` and `together.rs` run the rounds with one or all threads, `lanes.rs` has the loops for each instruction set and `settled.rs` finds sums that need no update |
+| Fragment/bias models, input and classic bootstraps | `quant/{models,input,bootstrap}.rs`; `quant/bootstrap/sampling.rs` owns the shared exact sampling plan |
 | Abundance TSV/HDF5 and run metadata | `quant/output/{tsv,hdf5,metadata}.rs`; `output/late_counts.rs` prepares the HDF5 file beside the EM |
 | BUS configuration, tags and general alignment | `commands/bus/{configuration,tags,alignment}.rs` |
 | BUS FASTQ/BAM input, records and technology definitions | `commands/bus/{input,bam_input,output,technology}.rs` |
@@ -624,7 +625,11 @@ and memory with alternating controls. Use the same executable for all validation
   slots. Preserve requested order, independent copies for duplicate requests, last-record wins
   for duplicate FASTA headers and UTF-8 validation of the complete source. Ordinary quantification
   keeps deferred-name loading; the eager-name view does not allocate a second name table.
-- **Bootstraps:** independent samples use bounded requested workers and a conservative
+- **Bootstraps:** samples of the default EM share one read-only layout. Small components are independent tasks; in each,
+  8 or 16 samples occupy the lanes of vectors, and a lane takes the next sample when one has converged. All threads
+  share a very large component. Its samples start together, because rows are skipped only if they are settled in
+  every lane. Arithmetic does not depend on the number of threads; which rows settle depends on the samples that run together.
+- **Classic bootstraps:** independent samples use bounded requested workers and a conservative
   2 GiB budget for parallel worker scratch. Large single samples reuse the ordered incoming
   component engine; when several samples leave spare workers, their components share the same
   pool. Tiny or oversized models retain scalar scheduling. Precomputed root seeds and indexed

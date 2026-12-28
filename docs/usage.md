@@ -76,8 +76,8 @@ Equivalence classes and their counts were identical in every validated library.
 
 `quant --classic` runs the engine of version 0.7 instead, for example to continue a study with
 the numbers of earlier runs. With one thread (`-t 1`) they are the same to the last digit; with more,
-the last digits vary from run to run, as they did in 0.7. `--bias` and `--bootstrap-samples` are only available there
-and select it by themselves; `quant` reports that.
+the last digits vary from run to run, as they did in 0.7. `--bias` is only available there
+and selects it by itself; `quant` reports that.
 
 ### Lookup tables beside an index
 
@@ -136,8 +136,13 @@ kallistors quant \
 ```
 
 HDF5 stores bootstrap count vectors under `/bootstrap/bs*`; `--plaintext` writes
-`bs_abundance_*.tsv`. The HDF5 layout is compatible with original kallisto, but exact
-bootstrap values can differ. See [output compatibility](compatibility.md#output).
+`bs_abundance_*.tsv`. The HDF5 layout is compatible with original kallisto and works with sleuth and with edgeR's
+`catchKallisto`, but bootstrap values differ.
+
+Every sample resamples the reads and starts the EM from a random point. Transcripts that the reads cannot tell apart therefore
+vary strongly between samples. Fifty samples add 1 to 15 seconds for human libraries at 8 threads (Apple M5). See the
+[0.10.0 notes](releases/0.10.0.md) for the method, measurements and simulations. `--classic` computes samples as versions
+before 0.10 did, from equal abundances and in double precision, which takes much longer. See [output compatibility](compatibility.md#output).
 
 ### Sequence-bias correction
 

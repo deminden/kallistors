@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.10.0
+
+See the [0.10.0 release notes](docs/releases/0.10.0.md).
+
+### Changed
+
+- `quant -b 50` is 17 to 36 times as fast for human libraries on GENCODE and 4 times on the mature-plus-nascent reference
+  (Apple M5, 8 threads). Bootstrap samples run on the default EM, several
+  at a time in vector lanes and in single precision. Each group of connected transcripts stops when it has converged.
+- Bootstrap samples start from random points instead of equal abundances, so that they show how uncertain the split between similar
+  transcripts is. **Their values differ from earlier versions, also with the same seed.** `--classic` keeps the previous ones.
+- `abundance.tsv` is the same with and without `-b`. Before, `-b` selected the classic engine.
+- Library: `PreparedH5::write` takes bootstrap samples, and `timing::Stage` has the variant `Bootstrap`.
+
+### Added
+
+- Library: `bootstrap_counts_grouped`, `BootstrapOptions`, `BootstrapStart` and `QuantResult::from_counts`.
+
 ## 0.9.2
 
 See the [0.9.2 release notes](docs/releases/0.9.2.md).

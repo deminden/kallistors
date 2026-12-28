@@ -87,9 +87,8 @@ Quantification writes `abundance.tsv` and `run_info.json`; HDF5 is enabled by de
 bounded to 16,384 elements. Dataset schemas and values can be checked independently with
 `scripts/check_hdf5_output.py` using native HDF5 through h5py.
 
-Bootstrap scheduling shares the requested worker budget across samples and large within-sample
-components. Sampling retains the original rejection checks, draws and final RNG state.
-For the same supplied EC matrix, seed and effective lengths, serial and parallel bootstrap
-quantification retain the same samples and native numeric results. FASTQ runs can assign
-EC numbers in a different order across thread counts, so a fixed seed alone does not imply
-identical bootstrap values between such runs or between different quantifiers.
+Bootstrap samples start from random points and stop separately for each group of connected transcripts, unlike those of
+kallisto, which start from equal abundances. `quant --classic` keeps kallisto's rules. For the same counts of
+equivalence classes, seed and effective lengths, samples are the same with any number of threads. Paired-end runs with
+different numbers of threads can sample other fragment lengths, which changes effective lengths and thus the values
+slightly. Samples differ between quantifiers and between versions before and after 0.10.

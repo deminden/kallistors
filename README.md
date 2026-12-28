@@ -24,8 +24,8 @@ reads and reference target sets. Read results use one warmup and
 the median of three runs. Ratios are **comparator time / kallistors time**; above 1 means
 kallistors finished sooner. Peak RSS is shown as **kallistors / comparator** in GiB.
 
-kallistors is **version 0.8.1** in all rows. Versions 0.9.0 to 0.9.2 do not change the
-results or speed of the command line, so these times were not measured again. Salmon, piscem and alevin-fry were measured earlier, with
+kallistors is **version 0.8.1** in all rows. Later versions do not change the
+results or speed of `quant` without bootstraps, `bus` and `index`, so these times were not measured again. Salmon, piscem and alevin-fry were measured earlier, with
 kallistors 0.6.0 on the same machine, and were not rerun.
 
 GENCODE quantification ranges cover the muscle and fibroblast libraries; mature-plus-nascent
@@ -91,7 +91,7 @@ datasets, simulation accuracy, bootstrap modes, individual timings, CPU/RSS and 
 agreement. Completed [sequence-bias results](docs/kallisto-comparison-results.md#completed-sequence-bias-observations)
 have their own section because the abundance estimates differ materially; their timing ratios
 are excluded from the table above. See the [benchmark guide](docs/benchmarks.md) for preparation
-and methodology, and the [0.9.0 notes](docs/releases/0.9.0.md) for release changes.
+and methodology, and the [0.10.0 notes](docs/releases/0.10.0.md) for release changes.
 
 ## Index construction
 
@@ -185,7 +185,8 @@ kallistors bus -i transcripts.idx -o bus_out -t 8 -x 10XV3 reads_1.fq.gz reads_2
 - `quant --classic` reproduces the engine of version 0.7. The default engine finds the same equivalence
   classes; estimated counts differed by at most 1.5e-8 reads. See
   [the two engines](docs/usage.md#default-and-classic-engine).
-- Add `-b 100 --seed 42` to generate 100 bootstrap samples.
+- Add `-b 100 --seed 42` to generate 100 bootstrap samples. `quant` with 50 is 17 to 36 times as fast as in 0.9.2 on GENCODE; see the
+  [measurements](docs/releases/0.10.0.md#measurements).
 - Enable sequence-bias correction with `--bias --transcripts transcripts.fa.gz`.
 - Bulk mapping chooses its cache size automatically. Override it with, for example,
   `--match-cache-size 4GiB`; see [memory settings](docs/match-cache.md).
@@ -216,7 +217,7 @@ sampling.
   [Salmon/piscem](docs/salmon-piscem-results.md), [original kallisto](docs/kallisto-comparison-results.md)
   and [mapping-only tools](docs/mapping-comparison-results.md).
 - [Development guide](docs/development.md): Rust API examples, testing, debugging and source layout.
-- [Release notes](docs/releases/0.9.0.md).
+- [Release notes](docs/releases/0.10.0.md).
 
 ## Contributing
 
