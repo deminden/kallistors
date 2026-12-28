@@ -350,13 +350,20 @@ impl<const K: usize> State<K> {
             for ((x, &inverse), &t) in self.x.iter().zip(&c.inverse).zip(&c.targets) {
                 // SAFETY: a transcript is in one component, and one thread
                 // finishes a sample of it.
-                unsafe { out.part(t as usize, 1)[0] = count(x, inverse) * whole };
+                unsafe { out.part(t as usize, 1)[0] = rounded(count(x, inverse) * whole) };
             }
             self.fill(k, layout, plan, next.next());
         }
         let busy = self.lanes.iter().flatten().count();
         busy > K / 2
     }
+}
+
+/// The value with 36 binary digits after the first, more than single precision
+/// yields. The zeros after them make output files smaller.
+fn rounded(value: f64) -> f64 {
+    const LAST: u64 = 1 << (f64::MANTISSA_DIGITS - 1 - 36);
+    f64::from_bits((value.to_bits() + LAST / 2) & !(LAST - 1))
 }
 
 /// Sum the members of every pattern.
