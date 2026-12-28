@@ -8,8 +8,9 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::resample::Resampler;
 use super::*;
-use crate::quant::bootstrap::{SamplingPlan, SplitMix64};
+use crate::quant::bootstrap::SplitMix64;
 
 /// Where the EM of a bootstrap sample starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -43,7 +44,7 @@ struct Plan {
 
 impl Plan {
     fn new(layouts: &Layouts, bootstrap: BootstrapOptions, options: QuantOptions) -> Self {
-        let sampling = SamplingPlan::new(&layouts.reads);
+        let sampling = Resampler::new(&layouts.reads);
         let mut seeds = SplitMix64::new(bootstrap.seed);
         let (seeds, starts): (Vec<_>, Vec<_>) = (0..bootstrap.samples)
             .map(|_| (seeds.next_u64(), seeds.next_u64()))
@@ -52,7 +53,7 @@ impl Plan {
             .into_par_iter()
             .with_max_len(1)
             .map(|seed| {
-                let mut counts = sampling.sample(&mut SplitMix64::new(seed));
+                let mut counts = sampling.sample(seed);
                 // Read by transcripts without a class of their own.
                 counts.push(0);
                 counts

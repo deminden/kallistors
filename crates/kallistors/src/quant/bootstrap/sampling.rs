@@ -3,7 +3,7 @@
 use super::SplitMix64;
 use strength_reduce::StrengthReducedU64;
 
-pub(in crate::quant) struct SamplingPlan {
+pub(super) struct SamplingPlan {
     total: u64,
     cumulative: Vec<u64>,
     reduced: Option<StrengthReducedU64>,
@@ -14,7 +14,7 @@ pub(in crate::quant) struct SamplingPlan {
 }
 
 impl SamplingPlan {
-    pub(in crate::quant) fn new(counts: &[u32]) -> Self {
+    pub(super) fn new(counts: &[u32]) -> Self {
         // Retain the original total and saturating cumulative equations.
         let total = counts.iter().map(|&value| u64::from(value)).sum::<u64>();
         let mut running = 0u64;
@@ -61,7 +61,7 @@ impl SamplingPlan {
 
     // The serial caller can amortize one bounded exact table across samples.
     // Requested multiworker pools keep the existing compact search directory.
-    pub(in crate::quant) fn with_exact_inverse(mut self) -> Self {
+    pub(super) fn with_exact_inverse(mut self) -> Self {
         let total = self.total;
         let cumulative = &self.cumulative;
         // Exact inverse CDF, reused across serial samples. Keep larger
@@ -113,7 +113,7 @@ impl SamplingPlan {
     // passes the original rejection zone. A rejection replays the serial
     // sampler from the untouched RNG, retaining its exact draws and state.
     #[inline(never)]
-    pub(in crate::quant) fn sample_with_pool(
+    pub(super) fn sample_with_pool(
         &self,
         rng: &mut SplitMix64,
         pool: &rayon::ThreadPool,
@@ -168,7 +168,7 @@ impl SamplingPlan {
         sampled
     }
 
-    pub(in crate::quant) fn sample(&self, rng: &mut SplitMix64) -> Vec<u32> {
+    pub(super) fn sample(&self, rng: &mut SplitMix64) -> Vec<u32> {
         let mut sampled = vec![0u32; self.cumulative.len()];
         // RNG rejection order remains serial and identical. Only the
         // independent integer lookups are exposed together to the compiler.

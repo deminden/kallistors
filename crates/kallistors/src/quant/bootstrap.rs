@@ -3,7 +3,7 @@
 use super::*;
 
 mod sampling;
-pub(super) use sampling::SamplingPlan;
+use sampling::SamplingPlan;
 
 #[inline(never)]
 pub fn bootstrap_quantify(
