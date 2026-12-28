@@ -108,7 +108,12 @@ fn sort_by_size(unit: &mut Unit) {
     unit.patterns.sort_unstable_by_key(|&p| key(p));
 }
 
-type Lanes<const K: usize> = [f64; K];
+/// Bootstrap samples differ by far more than single precision loses.
+type Real = f32;
+type Lanes<const K: usize> = [Real; K];
+
+/// Abundances over length below this become zero before they are subnormal.
+const VANISHED: Real = 1e-30;
 
 /// `K` samples of one component.
 struct State<const K: usize> {
@@ -164,10 +169,10 @@ impl<const K: usize> State<K> {
         let c = &layout.component;
         let reads = &plan.counts[sample];
         for (x, (&t, &inverse)) in self.x.iter_mut().zip(c.targets.iter().zip(&c.inverse)) {
-            x[k] = plan.start(sample, t) * inverse;
+            x[k] = (plan.start(sample, t) * inverse) as Real;
         }
         for (s, &at) in self.single.iter_mut().zip(&layout.single) {
-            s[k] = f64::from(reads[at as usize]);
+            s[k] = reads[at as usize] as Real;
         }
         for (counts, &first) in self.counts.iter_mut().zip(&layout.rows) {
             for (count, &n) in counts.iter_mut().zip(&reads[first..]) {
@@ -226,7 +231,7 @@ impl<const K: usize> State<K> {
                 // kallisto's ending: zero tiny abundances, then one more update.
                 lane.last = true;
                 for (x, &inverse) in self.x.iter_mut().zip(&c.inverse) {
-                    if x[k] < ALPHA_LIMIT / 10.0 * inverse {
+                    if f64::from(x[k]) < ALPHA_LIMIT / 10.0 * inverse {
                         x[k] = 0.0;
                     }
                 }
@@ -240,7 +245,7 @@ impl<const K: usize> State<K> {
             for ((x, &inverse), &t) in self.x.iter().zip(&c.inverse).zip(&c.targets) {
                 // SAFETY: a transcript is in one component, and one thread
                 // finishes a sample of it.
-                unsafe { out.part(t as usize, 1)[0] = x[k] / inverse };
+                unsafe { out.part(t as usize, 1)[0] = f64::from(x[k]) / inverse };
             }
             let sample = (*next < plan.counts.len()).then_some(*next);
             *next += usize::from(sample.is_some());
@@ -294,7 +299,7 @@ unsafe fn collect<const K: usize>(
                 }
             }
             let scale: Lanes<K> = std::array::from_fn(|k| {
-                let scale = f64::from(count[k]) / sum[k];
+                let scale = count[k] as Real / sum[k];
                 if sum[k] > 0.0 { scale } else { 0.0 }
             });
             for &r in row {
@@ -338,14 +343,15 @@ fn apply<const K: usize>(
     single: &[Lanes<K>],
     inverse: &[f64],
 ) -> [bool; K] {
-    let mut changed = [0u64; K];
+    let mut changed = [0u32; K];
     for (((x, acc), single), &inverse) in x.iter_mut().zip(acc).zip(single).zip(inverse) {
+        let inverse = inverse as Real;
+        let limit = ALPHA_CHANGE_LIMIT as Real * inverse;
         for k in 0..K {
             let new = (single[k] + x[k] * acc[k]) * inverse;
             let change = (new - x[k]).abs();
-            changed[k] |=
-                u64::from((new > ALPHA_CHANGE_LIMIT * inverse) & (change > ALPHA_CHANGE * new));
-            x[k] = new;
+            changed[k] |= u32::from((new > limit) & (change > ALPHA_CHANGE as Real * new));
+            x[k] = if new < VANISHED { 0.0 } else { new };
         }
     }
     changed.map(|c| c != 0)
@@ -496,6 +502,7 @@ fn run(layout: &Layout, plan: &Plan, out: &[team::Shared<f64>]) {
     }
     match plan.counts.len() {
         0 => {}
+        16.. => from!(16 8 4 2 1),
         8.. => from!(8 4 2 1),
         4.. => from!(4 2 1),
         2.. => from!(2 1),
@@ -764,7 +771,7 @@ mod tests {
                         let expected = plain(&sample, &lengths, |t| plan.start(k, t), options);
                         for (t, (a, b)) in got.iter().zip(&expected).enumerate() {
                             assert!(
-                                (a - b).abs() < 1e-9 * (1.0 + b),
+                                (a - b).abs() < 1e-4 * (1.0 + b),
                                 "{start:?} max={max_iter} {k}/{samples} transcript {t}: {a} {b}"
                             );
                         }
@@ -801,7 +808,7 @@ mod tests {
         let reads: u32 = input.counts.iter().sum();
         for sample in &nine {
             let total: f64 = sample.iter().sum();
-            assert!((total - f64::from(reads)).abs() < 1e-3, "{total} {reads}");
+            assert!((total - f64::from(reads)).abs() < 1.0, "{total} {reads}");
         }
     }
 
