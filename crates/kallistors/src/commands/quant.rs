@@ -1,4 +1,5 @@
 mod batch;
+mod estimate;
 
 use anyhow::{Context, Result, anyhow};
 use kallistors::pseudoalign::{
@@ -485,49 +486,14 @@ impl QuantRun<'_> {
             };
             Ok((names, file))
         };
-        let mut quantify = || -> kallistors::Result<_> {
-            let _em_timing = kallistors::timing::scoped(kallistors::timing::Stage::Em);
-            // Bootstraps need the classes again.
-            if args.bootstrap_samples > 0 && !self.classic {
-                return kallistors::quant::em_quantify_grouped(
-                    ec_input.as_ref().expect("bootstrap EC input retained"),
-                    reference.lengths,
-                    observed_lengths,
-                    quant_options,
-                    args.threads,
-                );
-            }
-            if args.bootstrap_samples > 0 {
-                return kallistors::quant::em_quantify_with_fragment_histogram_threaded(
-                    ec_input.as_ref().expect("bootstrap EC input retained"),
-                    reference.lengths,
-                    reference.sequences,
-                    bias.as_ref(),
-                    observed_lengths,
-                    quant_options,
-                    args.threads,
-                );
-            }
-            let ec_input = ec_input.take().expect("owned EC input available");
-            if self.classic {
-                kallistors::quant::em_quantify_owned_with_fragment_histogram_threaded(
-                    ec_input,
-                    reference.lengths,
-                    reference.sequences,
-                    bias.as_ref(),
-                    observed_lengths,
-                    quant_options,
-                    args.threads,
-                )
-            } else {
-                kallistors::quant::em_quantify_grouped(
-                    ec_input,
-                    reference.lengths,
-                    observed_lengths,
-                    quant_options,
-                    args.threads,
-                )
-            }
+        let mut quantify = || {
+            self.estimate(
+                &mut ec_input,
+                reference,
+                bias.as_ref(),
+                observed_lengths,
+                quant_options,
+            )
         };
         let (transcript_names, prepared_h5, result) = if args.threads > 1 {
             std::thread::scope(|scope| -> Result<_> {
@@ -568,64 +534,32 @@ impl QuantRun<'_> {
         };
 
         let write_other_outputs = || -> Result<()> {
-            let bootstrap_timing = kallistors::timing::scoped(kallistors::timing::Stage::Bootstrap);
-            let bootstrap_counts = if args.bootstrap_samples == 0 {
-                Vec::new()
-            } else if args.classic {
-                kallistors::quant::bootstrap_quantify_threaded(
-                    ec_input.as_ref().expect("bootstrap EC input retained"),
-                    &result.eff_lengths,
-                    args.bootstrap_samples,
-                    args.seed,
-                    quant_options,
-                    args.threads,
-                )?
-                .into_iter()
-                .map(|sample| sample.est_counts)
-                .collect()
-            } else {
-                kallistors::quant::bootstrap_counts_grouped(
-                    ec_input.as_ref().expect("bootstrap EC input retained"),
-                    &result.eff_lengths,
-                    kallistors::quant::BootstrapOptions {
-                        samples: args.bootstrap_samples,
-                        seed: args.seed,
-                        ..Default::default()
-                    },
-                    quant_options,
-                    args.threads,
-                )?
+            let bootstrap_counts = match &ec_input {
+                Some(input) => self.bootstraps(input, &result.eff_lengths, quant_options)?,
+                None => Vec::new(),
             };
-            drop(bootstrap_timing);
-
-            if args.bootstrap_samples > 0 && args.plaintext {
-                for (idx, counts) in bootstrap_counts.iter().enumerate() {
-                    let path = out_dir.join(format!("bs_abundance_{idx}.tsv"));
-                    kallistors::quant::write_abundance_tsv_from_parts_threaded(
-                        &path,
-                        &target_names,
-                        reference.lengths,
-                        &kallistors::quant::QuantResult::from_counts(
-                            counts.clone(),
-                            &result.eff_lengths,
-                        ),
-                        args.threads,
-                    )?;
-                }
+            if args.plaintext {
+                self.write_bootstrap_tsvs(
+                    &bootstrap_counts,
+                    out_dir,
+                    &target_names,
+                    reference,
+                    &result.eff_lengths,
+                )?;
             }
 
             if let Some(file) = prepared_h5 {
+                // Without bootstraps, the TSV is written at the same time.
+                let threads = if bootstrap_counts.is_empty() {
+                    1
+                } else {
+                    args.threads
+                };
                 let pool = rayon::ThreadPoolBuilder::new()
-                    .num_threads(if args.bootstrap_samples > 0 {
-                        args.threads
-                    } else {
-                        1
-                    })
+                    .num_threads(threads)
                     .build()?;
-                pool.install(|| {
-                    let path = out_dir.join("abundance.h5");
-                    file.write(&path, &result.est_counts, &bootstrap_counts)
-                })?;
+                let path = out_dir.join("abundance.h5");
+                pool.install(|| file.write(&path, &result.est_counts, &bootstrap_counts))?;
             } else if !args.plaintext {
                 let h5_path = out_dir.join("abundance.h5");
                 let bootstrap_counts = bootstrap_counts

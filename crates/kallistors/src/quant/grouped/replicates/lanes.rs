@@ -13,6 +13,13 @@ pub(super) type Lanes<const K: usize> = [Real; K];
 /// Abundances over length below this become zero before they are subnormal.
 const VANISHED: Real = 1e-30;
 
+/// Reads of a row over its denominator, or zero without any mass.
+#[inline(always)]
+pub(super) fn share(count: u32, sum: Real) -> Real {
+    let share = count as Real / sum;
+    if sum > 0.0 { share } else { 0.0 }
+}
+
 /// Instructions that this processor has beyond the ones always used.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Level {
@@ -198,10 +205,7 @@ unsafe fn collect_loop<const K: usize>(
                     sum[k] += part[k];
                 }
             }
-            let scale: Lanes<K> = std::array::from_fn(|k| {
-                let scale = count[k] as Real / sum[k];
-                if sum[k] > 0.0 { scale } else { 0.0 }
-            });
+            let scale: Lanes<K> = std::array::from_fn(|k| share(count[k], sum[k]));
             for &r in row {
                 // SAFETY: as above.
                 let part = unsafe { scales.get_unchecked_mut(r as usize) };
@@ -261,11 +265,7 @@ mod tests {
     #[test]
     fn all_variants_return_the_same_bits() {
         const K: usize = 16;
-        let mut state = 3u64;
-        let mut next = |n: u32| {
-            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
-            ((state >> 33) % u64::from(n)) as u32
-        };
+        let mut next = crate::quant::grouped::tests::random(3);
         let groups = 40;
         let n = groups as usize * SPAN;
         let mut lanes = |n: usize| -> Vec<Lanes<K>> {

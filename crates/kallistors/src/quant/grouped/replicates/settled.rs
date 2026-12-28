@@ -8,21 +8,111 @@
 //! and only the others are computed in every round. The same holds for groups
 //! of transcripts that hardly differ and have no moving rows.
 
-use super::lanes::{Lanes, Real, gather};
+use super::lanes::{Lanes, Real, gather, share};
 use super::*;
 
 /// Edges of the smallest component that this pays for.
 pub(super) const EDGES: usize = 1000;
 /// First comparison, and rounds between comparisons.
-pub(super) const FIRST: usize = 100;
-pub(super) const PERIOD: usize = 32;
+const FIRST: usize = 100;
+const PERIOD: usize = 32;
 /// Complete rounds before a comparison. They catch up with what settled
 /// rows left out, which must not pass for movement.
-pub(super) const BEFORE: usize = 2;
+const BEFORE: usize = 2;
 /// Relative change of a denominator in one round that keeps a row moving. In
 /// a period, a settled one changes by a third of a percent at most. Samples
 /// stop when no transcript changes by more than one percent in one round.
 const MOVES: Real = 1e-4;
+
+/// What a round of a large component computes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Round {
+    /// All rows.
+    Complete,
+    /// All rows, and afterwards which of them are settled.
+    Compared,
+    /// The moving rows.
+    Partial,
+}
+
+/// Which rows and transcripts of a component are settled, and when to look
+/// again.
+pub(super) struct Settling<const K: usize> {
+    pub(super) round: Round,
+    /// Rounds since the first sample started.
+    pub(super) age: usize,
+    /// Whether a sample needs a complete update next, its last.
+    pub(super) complete: bool,
+    /// When to compare rounds again.
+    compare_at: usize,
+    /// Whether few enough rows move to make use of it.
+    useful: bool,
+    /// The moving rows of each unit.
+    pub(super) moving: Vec<Moving<K>>,
+    /// For each region, the units with moving patterns in it and the first.
+    pub(super) moving_regions: Vec<Vec<(u32, u32)>>,
+    /// Transcripts of each region that are not settled.
+    pub(super) ranges: Vec<Vec<Range<u16>>>,
+    /// What the settled rows add to each transcript.
+    pub(super) settled: Vec<Lanes<K>>,
+    /// `x` before the round that is compared.
+    pub(super) before: Vec<Lanes<K>>,
+}
+
+impl<const K: usize> Settling<K> {
+    pub(super) fn new() -> Self {
+        Self {
+            round: Round::Complete,
+            age: 0,
+            complete: false,
+            compare_at: FIRST,
+            useful: false,
+            moving: Vec::new(),
+            moving_regions: Vec::new(),
+            ranges: Vec::new(),
+            settled: Vec::new(),
+            before: Vec::new(),
+        }
+    }
+
+    /// Start again with fewer lanes.
+    pub(super) fn narrow<const H: usize>(self) -> Settling<H> {
+        Settling {
+            age: self.age,
+            compare_at: if self.useful { 0 } else { self.compare_at },
+            ..Settling::new()
+        }
+    }
+
+    /// Choose what the next round computes.
+    pub(super) fn schedule(&mut self, component: &Component) {
+        self.round = if self.age >= self.compare_at {
+            self.moving
+                .resize_with(component.units.len(), Default::default);
+            self.ranges.resize(component.region_units.len(), Vec::new());
+            self.settled.resize(component.targets.len(), [0.0; K]);
+            self.before.resize(component.targets.len(), [0.0; K]);
+            Round::Compared
+        } else if self.useful && !self.complete && self.age + BEFORE < self.compare_at {
+            Round::Partial
+        } else {
+            Round::Complete
+        };
+        self.complete = false;
+    }
+
+    /// After `moving` was found.
+    pub(super) fn sorted(&mut self, component: &Component) {
+        let all: usize = component.units.iter().map(|u| u.refs.len()).sum();
+        let moving: usize = self.moving.iter().map(|m| m.unit.refs.len()).sum();
+        self.useful = moving * 4 < all * 3;
+        self.compare_at = self.age + PERIOD;
+        if component.parallel {
+            let units = self.moving.iter().map(|m| &m.unit);
+            self.moving_regions = region_units(units, component.region_units.len());
+        }
+    }
+}
 
 /// The rows of a unit that are not settled.
 #[derive(Default)]
@@ -85,11 +175,7 @@ impl<const K: usize> Moving<K> {
                 for &r in row {
                     let settled = &mut self.settled[r as usize];
                     for k in 0..K {
-                        settled[k] += if is[k] > 0.0 {
-                            count[k] as Real / is[k]
-                        } else {
-                            0.0
-                        };
+                        settled[k] += share(count[k], is[k]);
                     }
                 }
             }
@@ -121,7 +207,7 @@ pub(super) fn moving_ranges<const K: usize>(
     before: &[Lanes<K>],
     after: &[Lanes<K>],
     inverse: &[f64],
-    ranges: &mut Vec<(u16, u16)>,
+    ranges: &mut Vec<Range<u16>>,
 ) {
     ranges.clear();
     let groups = before.chunks(SPAN).zip(after.chunks(SPAN));
@@ -140,27 +226,8 @@ pub(super) fn moving_ranges<const K: usize>(
         }
         let (start, end) = (group * SPAN, group * SPAN + after.len());
         match ranges.last_mut() {
-            Some((_, last)) if *last as usize == start => *last = end as u16,
-            _ => ranges.push((start as u16, end as u16)),
-        }
-    }
-}
-
-/// For each region, the units with patterns in it and the first of those.
-pub(super) fn regions<'a>(
-    units: impl Iterator<Item = &'a Unit>,
-    region_units: &mut Vec<Vec<(u32, u32)>>,
-    regions: usize,
-) {
-    region_units.resize(regions, Vec::new());
-    region_units.iter_mut().for_each(Vec::clear);
-    for (u, unit) in units.enumerate() {
-        let mut at = 0;
-        while let Some(&p) = unit.patterns.get(at) {
-            let region = (p >> 8) as usize / REGION;
-            region_units[region].push((u as u32, at as u32));
-            let end = (((region + 1) * REGION) as u32) << 8;
-            at += unit.patterns[at..].partition_point(|&p| p < end);
+            Some(last) if usize::from(last.end) == start => last.end = end as u16,
+            _ => ranges.push(start as u16..end as u16),
         }
     }
 }

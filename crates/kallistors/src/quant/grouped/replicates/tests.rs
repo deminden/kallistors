@@ -218,3 +218,44 @@ fn unusual_bootstraps_are_handled() {
     assert_eq!(run(vec![vec![0, 1]], vec![5], 1, 0).unwrap(), [[start; 3]]);
     assert!(run(vec![vec![0]], vec![], 1, 100).is_err());
 }
+
+#[test]
+fn a_class_too_large_for_a_unit_is_handled() {
+    let all: Vec<u32> = (0..70_000).collect();
+    let input = EcCountsInput {
+        ec_list: EcList {
+            classes: vec![all, vec![5]],
+        },
+        counts: vec![30, 12],
+    };
+    let bootstrap = BootstrapOptions {
+        samples: 2,
+        ..Default::default()
+    };
+    let lengths = vec![500.0; 70_000];
+    let samples =
+        bootstrap_counts_grouped(&input, &lengths, bootstrap, QuantOptions::default(), 2).unwrap();
+    for sample in samples {
+        assert!((sample.iter().sum::<f64>() - 42.0).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn samples_do_not_depend_on_the_order_of_the_classes() {
+    let (input, lengths) = super::super::tests::input(12, 6, 90);
+    let lengths: Vec<f64> = lengths.iter().map(|&l| f64::from(l)).collect();
+    let reversed = EcCountsInput {
+        ec_list: EcList {
+            classes: input.ec_list.classes.iter().rev().cloned().collect(),
+        },
+        counts: input.counts.iter().rev().copied().collect(),
+    };
+    let run = |input| {
+        let bootstrap = BootstrapOptions {
+            samples: 3,
+            ..Default::default()
+        };
+        bootstrap_counts_grouped(input, &lengths, bootstrap, QuantOptions::default(), 2).unwrap()
+    };
+    assert_eq!(run(&input), run(&reversed));
+}

@@ -119,19 +119,20 @@ pub(super) struct Shared<T> {
 }
 // SAFETY: whoever makes a reference promises that it does not conflict.
 unsafe impl<T: Send + Sync> Sync for Shared<T> {}
+// SAFETY: as above.
+unsafe impl<T: Send + Sync> Send for Shared<T> {}
+
+impl<T> Clone for Shared<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T> Copy for Shared<T> {}
 
 impl<T> Shared<T> {
     pub(super) fn new(values: &mut [T]) -> Self {
         Self {
             start: values.as_mut_ptr(),
-            len: values.len(),
-        }
-    }
-
-    /// Of values that only change through this.
-    pub(super) fn of(values: &[T]) -> Self {
-        Self {
-            start: values.as_ptr().cast_mut(),
             len: values.len(),
         }
     }

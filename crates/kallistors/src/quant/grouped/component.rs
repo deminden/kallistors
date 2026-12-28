@@ -119,17 +119,8 @@ impl Component {
             .with_max_len(1)
             .flat_map_iter(|block| pack(bound(block)..bound(block + 1)))
             .collect();
-        self.region_units = vec![Vec::new(); self.alpha.len().div_ceil(SPAN * REGION)];
-        for (u, unit) in self.units.iter().enumerate() {
-            let mut last = usize::MAX;
-            for (i, &p) in unit.patterns.iter().enumerate() {
-                let region = (p >> 8) as usize / REGION;
-                if region != last {
-                    self.region_units[region].push((u as u32, i as u32));
-                    last = region;
-                }
-            }
-        }
+        let regions = self.alpha.len().div_ceil(SPAN * REGION);
+        self.region_units = region_units(self.units.iter(), regions);
     }
 
     /// The plain rows behind the units.
@@ -427,6 +418,24 @@ impl Component {
         }
         parts
     }
+}
+
+/// For each region, the units with patterns in it and the first of those.
+pub(super) fn region_units<'a>(
+    units: impl Iterator<Item = &'a Unit>,
+    regions: usize,
+) -> Vec<Vec<(u32, u32)>> {
+    let mut region_units = vec![Vec::new(); regions];
+    for (u, unit) in units.enumerate() {
+        let mut at = 0;
+        while let Some(&p) = unit.patterns.get(at) {
+            let region = (p >> 8) as usize / REGION;
+            region_units[region].push((u as u32, at as u32));
+            let end = (((region + 1) * REGION) as u32) << 8;
+            at += unit.patterns[at..].partition_point(|&p| p < end);
+        }
+    }
+    region_units
 }
 
 /// Find the connected components. Returns them with the counts of the

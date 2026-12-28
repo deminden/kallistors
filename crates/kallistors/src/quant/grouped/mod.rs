@@ -23,7 +23,7 @@ mod pack;
 mod replicates;
 mod team;
 
-use component::{Component, Scratch, build};
+use component::{Component, Scratch, build, region_units};
 use pack::Unit;
 pub use replicates::{BootstrapOptions, BootstrapStart, bootstrap_counts_grouped};
 
@@ -66,6 +66,22 @@ fn bins(components: &mut [Component], bins: usize) -> Vec<Vec<&mut Component>> {
     out
 }
 
+/// Whether every class fits a unit's 16-bit references, and all classes and
+/// transcripts fit 32-bit numbers.
+fn fits(input: &EcCountsInput, transcripts: usize) -> bool {
+    let classes = &input.ec_list.classes;
+    classes.iter().all(|ec| ec.len() <= 1 << 16)
+        && classes.len() < u32::MAX as usize
+        && transcripts < 1 << 27
+}
+
+fn thread_pool(threads: usize) -> Result<rayon::ThreadPool> {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads.max(1))
+        .build()
+        .map_err(|err| Error::InvalidFormat(format!("failed to build EM thread pool: {err}")))
+}
+
 /// Quantify with this engine. Sequence bias is not supported. An owned input
 /// is released as early as possible.
 pub fn em_quantify_grouped(
@@ -85,8 +101,8 @@ pub fn em_quantify_grouped(
     let input = owner.borrow();
     check_input(input, num_trans)?;
     // Keep the classic initialization when there are no updates, and fall
-    // back for any row too large for a unit's 16-bit references.
-    if options.max_iter == 0 || input.ec_list.classes.iter().any(|ec| ec.len() > 1 << 16) {
+    // back for inputs that this engine cannot number.
+    if options.max_iter == 0 || !fits(input, num_trans) {
         return em_quantify_with_fragment_histogram_threaded(
             input,
             transcript_lengths,
@@ -99,15 +115,7 @@ pub fn em_quantify_grouped(
     }
     let clock = std::time::Instant::now();
     let eff_lengths = effective_lengths(transcript_lengths, fragment_length_hist, options)?;
-    if input.counts.len() >= u32::MAX as usize || num_trans >= 1 << 27 {
-        return Err(Error::InvalidFormat(
-            "input too large for the grouped EM".into(),
-        ));
-    }
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads.max(1))
-        .build()
-        .map_err(|err| Error::InvalidFormat(format!("failed to build EM thread pool: {err}")))?;
+    let pool = thread_pool(threads)?;
     let laid_out = clock.elapsed();
     let (mut components, mut est_counts) = pool.install(|| {
         build(
@@ -247,13 +255,18 @@ fn run_kallisto(
 pub(super) mod tests {
     use super::*;
 
-    /// Overlapping gene-like classes, one component large enough to split.
-    pub(super) fn input(genes: u32, per_gene: u32, rows: usize) -> (EcCountsInput, Vec<u32>) {
-        let mut state = 7u64;
-        let mut next = |n: u32| {
+    /// Numbers below the one asked for.
+    pub(super) fn random(seed: u64) -> impl FnMut(u32) -> u32 {
+        let mut state = seed;
+        move |n| {
             state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
             ((state >> 33) % u64::from(n)) as u32
-        };
+        }
+    }
+
+    /// Overlapping gene-like classes, one component large enough to split.
+    pub(super) fn input(genes: u32, per_gene: u32, rows: usize) -> (EcCountsInput, Vec<u32>) {
+        let mut next = random(7);
         let targets = genes * per_gene;
         let mut classes = std::collections::BTreeSet::new();
         while classes.len() < rows {

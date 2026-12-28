@@ -394,11 +394,7 @@ mod tests {
 
     #[test]
     fn all_variants_return_the_same_bits() {
-        let mut state = 3u64;
-        let mut next = |n: u32| {
-            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
-            ((state >> 33) % u64::from(n)) as u32
-        };
+        let mut next = crate::quant::grouped::tests::random(3);
         let groups = 40;
         let x: Vec<Group> = (0..groups)
             .map(|_| std::array::from_fn(|_| std::array::from_fn(|_| f64::from(next(1000)) / 7.0)))
