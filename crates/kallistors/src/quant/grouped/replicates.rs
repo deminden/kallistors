@@ -203,7 +203,7 @@ impl<const K: usize> State<K> {
     fn schedule(&mut self) {
         self.round = if self.age >= self.compare_at {
             Round::Compared
-        } else if self.sorted && !self.complete {
+        } else if self.sorted && !self.complete && self.age + settled::BEFORE < self.compare_at {
             Round::Partial
         } else {
             Round::Complete

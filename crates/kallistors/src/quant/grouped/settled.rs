@@ -13,6 +13,9 @@ use super::*;
 /// First comparison, and rounds between comparisons.
 pub(super) const FIRST: usize = 100;
 pub(super) const PERIOD: usize = 32;
+/// Complete rounds before a comparison. They catch up with what
+/// settled rows left out, which must not pass for movement.
+pub(super) const BEFORE: usize = 2;
 /// Relative change of a denominator in one round that keeps a row moving. In
 /// a period, a settled one changes by a third of a percent at most. Samples
 /// stop when no transcript changes by more than one percent in one round.
