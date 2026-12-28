@@ -128,6 +128,14 @@ impl<T> Shared<T> {
         }
     }
 
+    /// Of values that only change through this.
+    pub(super) fn of(values: &[T]) -> Self {
+        Self {
+            start: values.as_ptr().cast_mut(),
+            len: values.len(),
+        }
+    }
+
     /// # Safety
     /// The slice still exists, and nobody writes to it meanwhile.
     pub(super) unsafe fn all<'a>(&self) -> &'a [T] {

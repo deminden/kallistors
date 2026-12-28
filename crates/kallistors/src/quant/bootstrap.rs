@@ -3,7 +3,7 @@
 use super::*;
 
 mod sampling;
-use sampling::SamplingPlan;
+pub(super) use sampling::SamplingPlan;
 
 #[inline(never)]
 pub fn bootstrap_quantify(
@@ -385,7 +385,7 @@ impl SplitMix64 {
         Self { state: seed }
     }
 
-    fn advance(&mut self, draws: u64) {
+    pub(super) fn advance(&mut self, draws: u64) {
         self.state = self
             .state
             .wrapping_add(0x9e37_79b9_7f4a_7c15u64.wrapping_mul(draws));

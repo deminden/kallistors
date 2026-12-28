@@ -61,6 +61,8 @@ pub(super) struct ClassRows<'a> {
     pub(super) offsets: Vec<usize>,
     /// Component-local number of every transcript.
     pub(super) local: &'a [u32],
+    /// Give the number of each EC in place of its count.
+    pub(super) ids: bool,
 }
 
 impl RowSource for ClassRows<'_> {
@@ -75,7 +77,12 @@ impl RowSource for ClassRows<'_> {
         ec.iter().map(|&t| self.local[t as usize])
     }
     fn count(&self, row: usize) -> f64 {
-        f64::from(self.input.counts[self.order[row].1 as usize])
+        let id = self.order[row].1;
+        f64::from(if self.ids {
+            id
+        } else {
+            self.input.counts[id as usize]
+        })
     }
 }
 

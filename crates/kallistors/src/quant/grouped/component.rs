@@ -431,11 +431,13 @@ impl Component {
 
 /// Find the connected components. Returns them with the counts of the
 /// single-transcript ECs, which are final for transcripts in no component.
+/// With `ids`, rows have the number of their EC in place of its count.
 pub(super) fn build(
     input: &EcCountsInput,
     eff_lens: &[f64],
     start: f64,
     split: bool,
+    ids: bool,
 ) -> (Vec<Component>, Vec<f64>) {
     let mut fixed = vec![0.0; eff_lens.len()];
     let mut sets = Sets::new(eff_lens.len());
@@ -514,6 +516,7 @@ pub(super) fn build(
             order: rows,
             offsets,
             local: &local,
+            ids,
         };
         component.pack(&rows, split);
         component

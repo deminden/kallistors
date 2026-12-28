@@ -20,9 +20,12 @@ use super::*;
 mod component;
 mod kernel;
 mod pack;
+mod replicates;
 mod team;
 
 use component::{Component, Scratch, build};
+use pack::Unit;
+pub use replicates::{BootstrapOptions, BootstrapStart, bootstrap_counts_grouped};
 
 /// Rounds between global checks of the stopping rule.
 const TILE: usize = 64;
@@ -63,9 +66,10 @@ fn bins(components: &mut [Component], bins: usize) -> Vec<Vec<&mut Component>> {
     out
 }
 
-/// Quantify with this engine. Sequence bias is not supported.
+/// Quantify with this engine. Sequence bias is not supported. An owned input
+/// is released as early as possible.
 pub fn em_quantify_grouped(
-    input: EcCountsInput,
+    input: impl std::borrow::Borrow<EcCountsInput>,
     transcript_lengths: &[u32],
     fragment_length_hist: Option<&[u32]>,
     options: QuantOptions,
@@ -77,11 +81,13 @@ pub fn em_quantify_grouped(
         ));
     }
     let num_trans = transcript_lengths.len();
-    check_input(&input, num_trans)?;
+    let owner = input;
+    let input = owner.borrow();
+    check_input(input, num_trans)?;
     // Keep the classic initialization when there are no updates, and fall
     // back for any row too large for a unit's 16-bit references.
     if options.max_iter == 0 || input.ec_list.classes.iter().any(|ec| ec.len() > 1 << 16) {
-        return em_quantify_owned_with_fragment_histogram_threaded(
+        return em_quantify_with_fragment_histogram_threaded(
             input,
             transcript_lengths,
             None,
@@ -103,9 +109,16 @@ pub fn em_quantify_grouped(
         .build()
         .map_err(|err| Error::InvalidFormat(format!("failed to build EM thread pool: {err}")))?;
     let laid_out = clock.elapsed();
-    let (mut components, mut est_counts) =
-        pool.install(|| build(&input, &eff_lengths, 1.0 / num_trans as f64, threads > 1));
-    drop(input);
+    let (mut components, mut est_counts) = pool.install(|| {
+        build(
+            input,
+            &eff_lengths,
+            1.0 / num_trans as f64,
+            threads > 1,
+            false,
+        )
+    });
+    drop(owner);
     // Large components first, so the parallel loop ends evenly.
     components.sort_by_key(|c| std::cmp::Reverse(c.edges));
     let total_edges: usize = components.iter().map(|c| c.edges).sum();
@@ -231,11 +244,11 @@ fn run_kallisto(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// Overlapping gene-like classes, one component large enough to split.
-    fn input(genes: u32, per_gene: u32, rows: usize) -> (EcCountsInput, Vec<u32>) {
+    pub(super) fn input(genes: u32, per_gene: u32, rows: usize) -> (EcCountsInput, Vec<u32>) {
         let mut state = 7u64;
         let mut next = |n: u32| {
             state = state.wrapping_mul(6364136223846793005).wrapping_add(1);

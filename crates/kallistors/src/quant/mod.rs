@@ -7,7 +7,9 @@ mod models;
 mod work;
 
 pub use bootstrap::{bootstrap_quantify, bootstrap_quantify_threaded};
-pub use grouped::em_quantify_grouped;
+pub use grouped::{
+    BootstrapOptions, BootstrapStart, bootstrap_counts_grouped, em_quantify_grouped,
+};
 pub use input::{load_ec_counts, load_transcript_sequences};
 use models::{
     calc_eff_lens, empirical_frag_lens_by_transcript, mean_frag_lens_by_transcript,
@@ -77,6 +79,18 @@ pub struct QuantResult {
     pub tpm: Vec<f64>,
     pub eff_lengths: Vec<f64>,
     pub post_bias: Option<Vec<f64>>,
+}
+
+impl QuantResult {
+    /// A result with these estimated counts, for example of a bootstrap sample.
+    pub fn from_counts(est_counts: Vec<f64>, eff_lengths: &[f64]) -> Self {
+        Self {
+            tpm: counts_to_tpm(&est_counts, eff_lengths),
+            est_counts,
+            eff_lengths: eff_lengths.to_vec(),
+            post_bias: None,
+        }
+    }
 }
 
 pub struct EcCountsInput {

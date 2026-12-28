@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-const STAGE_COUNT: usize = 9;
+const STAGE_COUNT: usize = 10;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum Stage {
@@ -18,6 +18,7 @@ pub enum Stage {
     EcMerge = 6,
     Em = 7,
     QuantOutput = 8,
+    Bootstrap = 9,
 }
 
 impl Stage {
@@ -31,6 +32,7 @@ impl Stage {
         Stage::EcMerge,
         Stage::Em,
         Stage::QuantOutput,
+        Stage::Bootstrap,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -44,6 +46,7 @@ impl Stage {
             Stage::EcMerge => "ec_merge",
             Stage::Em => "em",
             Stage::QuantOutput => "quant_output",
+            Stage::Bootstrap => "bootstrap",
         }
     }
 }

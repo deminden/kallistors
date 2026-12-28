@@ -161,11 +161,10 @@ pub fn run(args: QuantArgs) -> Result<()> {
     let load_positional_info = filter
         .map(|v| !v.single_overhang && v.fragment_length > 0)
         .unwrap_or(false);
-    let needs_classic = args.bias || args.bootstrap_samples > 0;
-    if needs_classic && !args.classic {
-        eprintln!("[quant] --bias and --bootstrap-samples use the classic engine");
+    if args.bias && !args.classic {
+        eprintln!("[quant] --bias uses the classic engine");
     }
-    let classic = args.classic || needs_classic;
+    let classic = args.classic || args.bias;
     let match_cache_size = if classic {
         args.match_cache_size
     } else {
@@ -458,7 +457,11 @@ impl QuantRun<'_> {
         // counts is known: a spare thread prepares both meanwhile.
         let prepare = || -> kallistors::Result<_> {
             let names = load_names()?;
-            let file = if !self.classic && args.threads > 1 && !args.plaintext {
+            let file = if !self.classic
+                && args.threads > 1
+                && !args.plaintext
+                && args.bootstrap_samples == 0
+            {
                 let targets = names.iter().map(String::as_str).collect::<Vec<_>>();
                 let pending = kallistors::quant::QuantResult {
                     est_counts: vec![0.0; targets.len()],
@@ -488,6 +491,15 @@ impl QuantRun<'_> {
         let mut quantify = || -> kallistors::Result<_> {
             let _em_timing = kallistors::timing::scoped(kallistors::timing::Stage::Em);
             // Bootstraps need the classes again.
+            if args.bootstrap_samples > 0 && !self.classic {
+                return kallistors::quant::em_quantify_grouped(
+                    ec_input.as_ref().expect("bootstrap EC input retained"),
+                    reference.lengths,
+                    observed_lengths,
+                    quant_options,
+                    args.threads,
+                );
+            }
             if args.bootstrap_samples > 0 {
                 return kallistors::quant::em_quantify_with_fragment_histogram_threaded(
                     ec_input.as_ref().expect("bootstrap EC input retained"),
@@ -559,9 +571,10 @@ impl QuantRun<'_> {
         };
 
         let write_other_outputs = || -> Result<()> {
-            let bootstrap_results = if args.bootstrap_samples == 0 {
+            let bootstrap_timing = kallistors::timing::scoped(kallistors::timing::Stage::Bootstrap);
+            let bootstrap_counts = if args.bootstrap_samples == 0 {
                 Vec::new()
-            } else {
+            } else if args.classic {
                 kallistors::quant::bootstrap_quantify_threaded(
                     ec_input.as_ref().expect("bootstrap EC input retained"),
                     &result.eff_lengths,
@@ -570,16 +583,35 @@ impl QuantRun<'_> {
                     quant_options,
                     args.threads,
                 )?
+                .into_iter()
+                .map(|sample| sample.est_counts)
+                .collect()
+            } else {
+                kallistors::quant::bootstrap_counts_grouped(
+                    ec_input.as_ref().expect("bootstrap EC input retained"),
+                    &result.eff_lengths,
+                    kallistors::quant::BootstrapOptions {
+                        samples: args.bootstrap_samples,
+                        seed: args.seed,
+                        ..Default::default()
+                    },
+                    quant_options,
+                    args.threads,
+                )?
             };
+            drop(bootstrap_timing);
 
             if args.bootstrap_samples > 0 && args.plaintext {
-                for (idx, bootstrap) in bootstrap_results.iter().enumerate() {
+                for (idx, counts) in bootstrap_counts.iter().enumerate() {
                     let path = out_dir.join(format!("bs_abundance_{idx}.tsv"));
                     kallistors::quant::write_abundance_tsv_from_parts_threaded(
                         &path,
                         &target_names,
                         reference.lengths,
-                        bootstrap,
+                        &kallistors::quant::QuantResult::from_counts(
+                            counts.clone(),
+                            &result.eff_lengths,
+                        ),
                         args.threads,
                     )?;
                 }
@@ -589,9 +621,9 @@ impl QuantRun<'_> {
                 file.write(&out_dir.join("abundance.h5"), &result.est_counts)?;
             } else if !args.plaintext {
                 let h5_path = out_dir.join("abundance.h5");
-                let bootstrap_counts = bootstrap_results
+                let bootstrap_counts = bootstrap_counts
                     .iter()
-                    .map(|res| res.est_counts.as_slice())
+                    .map(Vec::as_slice)
                     .collect::<Vec<_>>();
                 kallistors::quant::write_abundance_h5(
                     &h5_path,
