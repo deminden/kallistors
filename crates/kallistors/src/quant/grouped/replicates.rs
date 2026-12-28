@@ -9,6 +9,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::resample::Resampler;
+use super::settled::{self, Moving};
 use super::*;
 use crate::quant::bootstrap::SplitMix64;
 
@@ -93,6 +94,16 @@ struct Layout {
     rows: Vec<usize>,
 }
 
+impl Layout {
+    /// Reads of a sample in this component.
+    fn total(&self, reads: &[u32]) -> f64 {
+        let own = self.single.iter().map(|&at| u64::from(reads[at as usize]));
+        let shared = self.rows.iter().zip(&self.component.units);
+        let shared = shared.flat_map(|(&first, unit)| &reads[first..][..unit.counts.len()]);
+        (own.sum::<u64>() + shared.map(|&n| u64::from(n)).sum::<u64>()) as f64
+    }
+}
+
 /// Number a unit's patterns by region, then by how many members they have. A
 /// region's patterns stay together, and the loops over members of patterns
 /// become predictable.
@@ -109,8 +120,8 @@ fn sort_by_size(unit: &mut Unit) {
 }
 
 /// Bootstrap samples differ by far more than single precision loses.
-type Real = f32;
-type Lanes<const K: usize> = [Real; K];
+pub(super) type Real = f32;
+pub(super) type Lanes<const K: usize> = [Real; K];
 
 /// Abundances over length below this become zero before they are subnormal.
 const VANISHED: Real = 1e-30;
@@ -123,6 +134,32 @@ struct State<const K: usize> {
     counts: Vec<Vec<[u32; K]>>,
     scales: Vec<Vec<Lanes<K>>>,
     lanes: [Option<Lane>; K],
+    /// Rounds since the first sample started, in a large component.
+    age: usize,
+    round: Round,
+    /// When to compare rounds again.
+    compare_at: usize,
+    /// Whether the rows are sorted into moving and settled ones.
+    sorted: bool,
+    /// Whether a sample needs a complete update next, its last.
+    complete: bool,
+    moving: Vec<Moving<K>>,
+    moving_regions: Vec<Vec<(u32, u32)>>,
+    /// What the settled rows add to each transcript.
+    settled: Vec<Lanes<K>>,
+    /// `x` before the last round, if it is compared.
+    before: Vec<Lanes<K>>,
+}
+
+/// What a round of a large component computes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Round {
+    /// All rows.
+    Complete,
+    /// All rows, and afterwards which of them are settled.
+    Compared,
+    /// The moving rows.
+    Partial,
 }
 
 #[derive(Clone, Copy)]
@@ -150,7 +187,44 @@ impl<const K: usize> State<K> {
                 .map(|u| vec![[0.0; K]; u.patterns.len()])
                 .collect(),
             lanes: [None; K],
+            age: 0,
+            round: Round::Complete,
+            compare_at: settled::FIRST,
+            sorted: false,
+            complete: false,
+            moving: Vec::new(),
+            moving_regions: Vec::new(),
+            settled: Vec::new(),
+            before: Vec::new(),
         }
+    }
+
+    /// Choose what the next round of a large component computes.
+    fn schedule(&mut self) {
+        self.round = if self.age >= self.compare_at {
+            Round::Compared
+        } else if self.sorted && !self.complete {
+            Round::Partial
+        } else {
+            Round::Complete
+        };
+        self.complete = false;
+    }
+
+    /// After the rows were sorted: whether to make use of it.
+    fn sorted(&mut self, component: &Component) {
+        let refs =
+            |units: &mut dyn Iterator<Item = &Unit>| units.map(|u| u.refs.len()).sum::<usize>();
+        let all = refs(&mut component.units.iter());
+        let moving = refs(&mut self.moving.iter().map(|m| &m.unit));
+        self.sorted = moving * 4 < all * 3;
+        self.compare_at = self.age + settled::PERIOD;
+        let units = self.moving.iter().map(|m| &m.unit);
+        settled::regions(
+            units,
+            &mut self.moving_regions,
+            component.region_units.len(),
+        );
     }
 
     /// Put a sample into a lane, or nothing.
@@ -208,6 +282,15 @@ impl<const K: usize> State<K> {
                 .map(|unit| vec![[0.0; H]; unit.len()])
                 .collect(),
             lanes,
+            age: self.age,
+            round: Round::Complete,
+            compare_at: if self.sorted { 0 } else { self.compare_at },
+            sorted: false,
+            complete: false,
+            moving: Vec::new(),
+            moving_regions: Vec::new(),
+            settled: Vec::new(),
+            before: Vec::new(),
         }
     }
 
@@ -218,10 +301,11 @@ impl<const K: usize> State<K> {
         changed: [bool; K],
         layout: &Layout,
         plan: &Plan,
-        next: &mut usize,
+        next: &mut std::ops::Range<usize>,
         out: &[team::Shared<f64>],
     ) -> bool {
         let c = &layout.component;
+        self.age += 1;
         for k in 0..K {
             let Some(lane) = &mut self.lanes[k] else {
                 continue;
@@ -230,6 +314,7 @@ impl<const K: usize> State<K> {
             if !lane.last && !changed[k] && lane.rounds > plan.min_rounds + 1 {
                 // kallisto's ending: zero tiny abundances, then one more update.
                 lane.last = true;
+                self.complete = true;
                 for (x, &inverse) in self.x.iter_mut().zip(&c.inverse) {
                     if f64::from(x[k]) < ALPHA_LIMIT / 10.0 * inverse {
                         x[k] = 0.0;
@@ -241,19 +326,45 @@ impl<const K: usize> State<K> {
             } else if !lane.last && lane.rounds < plan.max_iter {
                 continue;
             }
-            let out = &out[lane.sample];
+            let (out, reads) = (&out[lane.sample], &plan.counts[lane.sample]);
+            let count = |x: &Lanes<K>, inverse: f64| f64::from(x[k]) / inverse;
+            let counts = self.x.iter().zip(&c.inverse);
+            let sum: f64 = counts.map(|(x, &inverse)| count(x, inverse)).sum();
+            // An update keeps the number of reads, apart from its rounding.
+            let whole = if sum > 0.0 {
+                layout.total(reads) / sum
+            } else {
+                1.0
+            };
             for ((x, &inverse), &t) in self.x.iter().zip(&c.inverse).zip(&c.targets) {
                 // SAFETY: a transcript is in one component, and one thread
                 // finishes a sample of it.
-                unsafe { out.part(t as usize, 1)[0] = f64::from(x[k]) / inverse };
+                unsafe { out.part(t as usize, 1)[0] = count(x, inverse) * whole };
             }
-            let sample = (*next < plan.counts.len()).then_some(*next);
-            *next += usize::from(sample.is_some());
-            self.fill(k, layout, plan, sample);
+            self.fill(k, layout, plan, next.next());
         }
         let busy = self.lanes.iter().flatten().count();
         busy > K / 2
     }
+}
+
+/// Sum the members of every pattern.
+#[inline(always)]
+pub(super) fn gather<const K: usize>(patterns: &[u32], x: &[Lanes<K>], sums: &mut Vec<Lanes<K>>) {
+    sums.clear();
+    sums.extend(patterns.iter().map(|&p| {
+        let group = &x[(p >> 8) as usize * SPAN..];
+        let mut members = p & 255;
+        let mut sum = [0.0; K];
+        while members != 0 {
+            let x = &group[members.trailing_zeros() as usize];
+            for k in 0..K {
+                sum[k] += x[k];
+            }
+            members &= members - 1;
+        }
+        sum
+    }));
 }
 
 /// Collect every row's `count / denominator` in its patterns' scales.
@@ -269,20 +380,7 @@ unsafe fn collect<const K: usize>(
     scales: &mut [Lanes<K>],
 ) {
     scales.fill([0.0; K]);
-    sums.clear();
-    sums.extend(unit.patterns.iter().map(|&p| {
-        let group = &x[(p >> 8) as usize * SPAN..];
-        let mut members = p & 255;
-        let mut sum = [0.0; K];
-        while members != 0 {
-            let x = &group[members.trailing_zeros() as usize];
-            for k in 0..K {
-                sum[k] += x[k];
-            }
-            members &= members - 1;
-        }
-        sum
-    }));
+    gather(&unit.patterns, x, sums);
     assert!(scales.len() == sums.len());
     let mut refs = unit.refs.as_slice();
     let mut counts = counts.iter();
@@ -362,7 +460,7 @@ fn alone<const K: usize>(
     state: &mut State<K>,
     layout: &Layout,
     plan: &Plan,
-    next: &mut usize,
+    next: &mut std::ops::Range<usize>,
     out: &[team::Shared<f64>],
 ) {
     let c = &layout.component;
@@ -387,7 +485,7 @@ fn together<const K: usize>(
     state: &mut State<K>,
     layout: &Layout,
     plan: &Plan,
-    next: &mut usize,
+    next: &mut std::ops::Range<usize>,
     out: &[team::Shared<f64>],
 ) {
     let c = &layout.component;
@@ -403,51 +501,74 @@ fn together<const K: usize>(
         let member = context.index();
         let team = barrier.join();
         let mut sums = Vec::new();
-        while !stop.load(Ordering::Relaxed) {
-            {
-                // SAFETY: the state changes only between phases, or in parts
-                // claimed once.
-                let state = unsafe { &shared.all()[0] };
-                let scales = team::Shared::of(&state.scales);
-                unit_claims.each(member, |unit| unsafe {
-                    let scales = &mut scales.part(unit, 1)[0];
-                    collect(
-                        &c.units[unit],
-                        &state.x,
-                        &state.counts[unit],
-                        &mut sums,
-                        scales,
-                    );
-                });
-                team.wait(|| unit_claims.reset());
-                let x = team::Shared::of(&state.x);
-                region_claims.each(member, |region| {
-                    let first = region * REGION;
-                    let mut acc = [[0.0; K]; REGION * SPAN];
-                    for &(unit, start) in &c.region_units[region] {
-                        let (unit, start) = (unit as usize, start as usize);
-                        let patterns = &c.units[unit].patterns[start..];
-                        let end = ((first + REGION) as u32) << 8;
-                        let len = patterns.partition_point(|&p| p < end);
-                        scatter(
-                            &patterns[..len],
-                            &state.scales[unit][start..],
-                            first,
-                            &mut acc,
-                        );
-                    }
-                    let at = first * SPAN;
-                    // SAFETY: regions are claimed once, and `x` is not read
-                    // otherwise in this phase.
-                    let x = unsafe { x.part(region, REGION * SPAN) };
-                    let moved = apply(x, &acc, &state.single[at..], &c.inverse[at..]);
-                    for (changed, moved) in changed.iter().zip(moved) {
-                        if moved {
-                            changed.store(true, Ordering::Relaxed);
-                        }
-                    }
-                });
+        // Add the scales of a region's patterns to its transcripts.
+        let add = |region: usize,
+                   region_units: &[Vec<(u32, u32)>],
+                   unit: &dyn Fn(usize) -> (*const Unit, *const Vec<Lanes<K>>),
+                   acc: &mut [Lanes<K>]| {
+            for &(at, start) in &region_units[region] {
+                let (patterns, scales) = unit(at as usize);
+                // SAFETY: units and scales are not written in this phase.
+                let (patterns, scales) = unsafe { (&(*patterns).patterns, &*scales) };
+                let patterns = &patterns[start as usize..];
+                let end = (((region + 1) * REGION) as u32) << 8;
+                let len = patterns.partition_point(|&p| p < end);
+                scatter(
+                    &patterns[..len],
+                    &scales[start as usize..],
+                    region * REGION,
+                    acc,
+                );
             }
+        };
+        while !stop.load(Ordering::Relaxed) {
+            // SAFETY: the state changes only between phases, or in parts
+            // claimed once.
+            let state = unsafe { &shared.all()[0] };
+            let round = state.round;
+            let moving = team::Shared::of(&state.moving);
+            let scales = team::Shared::of(&state.scales);
+            unit_claims.each(member, |unit| unsafe {
+                if round == Round::Partial {
+                    let m = &mut moving.part(unit, 1)[0];
+                    collect(&m.unit, &state.x, &m.counts, &mut sums, &mut m.scales);
+                } else {
+                    let scales = &mut scales.part(unit, 1)[0];
+                    let counts = &state.counts[unit];
+                    collect(&c.units[unit], &state.x, counts, &mut sums, scales);
+                }
+            });
+            team.wait(|| unit_claims.reset());
+            let x = team::Shared::of(&state.x);
+            let before = team::Shared::of(&state.before);
+            region_claims.each(member, |region| {
+                let at = region * REGION * SPAN;
+                // SAFETY: regions are claimed once, and `x` is not read
+                // otherwise in this phase.
+                let x = unsafe { x.part(region, REGION * SPAN) };
+                let mut acc = [[0.0; K]; REGION * SPAN];
+                if round == Round::Partial {
+                    acc[..x.len()].copy_from_slice(&state.settled[at..][..x.len()]);
+                    let unit = |u: usize| {
+                        let m = &state.moving[u];
+                        (&raw const m.unit, &raw const m.scales)
+                    };
+                    add(region, &state.moving_regions, &unit, &mut acc);
+                } else {
+                    let unit = |u: usize| (&raw const c.units[u], &raw const state.scales[u]);
+                    add(region, &c.region_units, &unit, &mut acc);
+                }
+                if round == Round::Compared {
+                    // SAFETY: as for `x`.
+                    unsafe { before.part(region, REGION * SPAN) }.copy_from_slice(x);
+                }
+                let moved = apply(x, &acc, &state.single[at..], &c.inverse[at..]);
+                for (changed, moved) in changed.iter().zip(moved) {
+                    if moved {
+                        changed.store(true, Ordering::Relaxed);
+                    }
+                }
+            });
             team.wait(|| {
                 region_claims.reset();
                 let moved = std::array::from_fn(|k| changed[k].swap(false, Ordering::Relaxed));
@@ -456,7 +577,43 @@ fn together<const K: usize>(
                 if !state.turn(moved, layout, plan, next, out) {
                     stop.store(true, Ordering::Relaxed);
                 }
+                if round != Round::Compared {
+                    state.schedule();
+                    if state.round == Round::Compared {
+                        state.before.resize(state.x.len(), [0.0; K]);
+                        state.settled.resize(state.x.len(), [0.0; K]);
+                        state.moving.resize_with(c.units.len(), Default::default);
+                    }
+                }
             });
+            if round != Round::Compared || stop.load(Ordering::Relaxed) {
+                continue;
+            }
+            // SAFETY: as at the start of the round.
+            let state = unsafe { &shared.all()[0] };
+            let moving = team::Shared::of(&state.moving);
+            unit_claims.each(member, |unit| {
+                // SAFETY: units are claimed once.
+                let m = unsafe { &mut moving.part(unit, 1)[0] };
+                m.select(&c.units[unit], &state.counts[unit], &state.before, &state.x);
+            });
+            team.wait(|| {
+                unit_claims.reset();
+                // SAFETY: the other members wait.
+                let state = unsafe { &mut shared.part(0, 1)[0] };
+                state.sorted(c);
+                state.schedule();
+            });
+            let settled = team::Shared::of(&state.settled);
+            region_claims.each(member, |region| {
+                // SAFETY: regions are claimed once.
+                let settled = unsafe { settled.part(region, REGION * SPAN) };
+                let mut acc = [[0.0; K]; REGION * SPAN];
+                let unit = |u: usize| (&raw const c.units[u], &raw const state.moving[u].settled);
+                add(region, &c.region_units, &unit, &mut acc);
+                settled.copy_from_slice(&acc[..settled.len()]);
+            });
+            team.wait(|| region_claims.reset());
         }
     });
 }
@@ -467,7 +624,7 @@ fn run(layout: &Layout, plan: &Plan, out: &[team::Shared<f64>]) {
         mut state: State<K>,
         layout: &Layout,
         plan: &Plan,
-        next: &mut usize,
+        next: &mut std::ops::Range<usize>,
         out: &[team::Shared<f64>],
     ) -> Option<State<K>> {
         if layout.component.parallel {
@@ -477,36 +634,51 @@ fn run(layout: &Layout, plan: &Plan, out: &[team::Shared<f64>]) {
         }
         state.lanes.iter().any(Option::is_some).then_some(state)
     }
-    fn full<const K: usize>(layout: &Layout, plan: &Plan, next: &mut usize) -> State<K> {
+    fn full<const K: usize>(
+        layout: &Layout,
+        plan: &Plan,
+        next: &mut std::ops::Range<usize>,
+    ) -> State<K> {
         let mut state = State::new(layout);
         for k in 0..K {
-            state.fill(k, layout, plan, Some(*next));
-            *next += 1;
+            state.fill(k, layout, plan, next.next());
         }
         state
     }
-    let next = &mut 0;
     macro_rules! from {
-        ($first:literal $($narrower:literal)*) => {{
-            let state = at(full::<$first>(layout, plan, next), layout, plan, next, out);
-            from!(@ state; $($narrower)*)
+        ($next:ident; $first:literal $($narrower:literal)*) => {{
+            let state = at(full::<$first>(layout, plan, $next), layout, plan, $next, out);
+            from!(@ $next state; $($narrower)*)
         }};
-        (@ $state:ident; $next:literal $($narrower:literal)*) => {{
-            let state = $state.and_then(|s| at(settle::<_, $next>(s), layout, plan, next, out));
-            from!(@ state; $($narrower)*)
+        (@ $next:ident $state:ident; $half:literal $($narrower:literal)*) => {{
+            let state = $state.and_then(|s| at(settle::<_, $half>(s), layout, plan, $next, out));
+            from!(@ $next state; $($narrower)*)
         }};
-        (@ $state:ident;) => { debug_assert!($state.is_none()) };
+        (@ $next:ident $state:ident;) => { debug_assert!($state.is_none()) };
     }
     fn settle<const K: usize, const H: usize>(state: State<K>) -> State<H> {
         state.narrow()
     }
-    match plan.counts.len() {
-        0 => {}
-        16.. => from!(16 8 4 2 1),
-        8.. => from!(8 4 2 1),
-        4.. => from!(4 2 1),
-        2.. => from!(2 1),
-        _ => from!(1),
+    let samples = plan.counts.len();
+    let mut start = 0;
+    while start < samples {
+        // Rows settle together if samples start together, which counts in a
+        // large component. In others, a lane goes on with the next sample.
+        let width = (1 << (samples - start).ilog2()).min(16);
+        let end = if layout.component.parallel {
+            start + width
+        } else {
+            samples
+        };
+        let next = &mut (start..end);
+        match width {
+            16 => from!(next; 16 8 4 2 1),
+            8 => from!(next; 8 4 2 1),
+            4 => from!(next; 4 2 1),
+            2 => from!(next; 2 1),
+            _ => from!(next; 1),
+        }
+        start = end;
     }
 }
 
@@ -803,12 +975,17 @@ mod tests {
         assert!(Layouts::new(&input, &lengths).items[0].component.parallel);
         let nine = run(9, 1);
         assert_eq!(nine, run(9, 4));
-        // The first samples do not depend on how many there are.
-        assert_eq!(nine[..3], run(3, 2)[..]);
+        // Which rows settle depends on the samples that run together. That
+        // can move the last round, which matters for few transcripts.
+        let three = run(3, 2);
+        let pairs = || nine.iter().flatten().zip(three.iter().flatten());
+        let differ = pairs().filter(|&(a, b)| (a - b).abs() > 1e-3 * (1.0 + b));
+        let differ = differ.count() * 1000 / pairs().count();
+        assert!(differ < 10, "{differ} of 1000 values");
         let reads: u32 = input.counts.iter().sum();
         for sample in &nine {
             let total: f64 = sample.iter().sum();
-            assert!((total - f64::from(reads)).abs() < 1.0, "{total} {reads}");
+            assert!((total - f64::from(reads)).abs() < 1e-6, "{total} {reads}");
         }
     }
 

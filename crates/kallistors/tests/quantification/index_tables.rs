@@ -121,8 +121,8 @@ fn index_writes_tables_unless_told_not_to_and_quant_picks_its_engine() {
     for (a, b) in counts().iter().zip(&default) {
         assert!((a - b).abs() < 1e-6, "{a} {b}");
     }
-    // Options that only the classic engine has select it.
-    assert!(quantify(&["-b", "2"]).contains("classic engine"));
+    // Bootstraps run with either engine; bias correction only with the classic.
+    assert!(!quantify(&["-b", "2"]).contains("classic engine"));
     let bias = ["--bias", "--transcripts", fasta.to_str().unwrap()];
     assert!(quantify(&bias).contains("classic engine"));
 

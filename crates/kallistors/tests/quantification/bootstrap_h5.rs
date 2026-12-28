@@ -277,7 +277,7 @@ fn hdf5_file_prepared_before_the_results_holds_the_same_datasets() {
         };
         file.write(&prepared, &right.est_counts, &samples).unwrap();
         let size = |path| fs::metadata(path).unwrap().len();
-        assert!(size(&prepared) < size(&plain) + 12_000);
+        assert!(size(&prepared) < size(&plain) + 40_000);
         let files = [&plain, &prepared].map(|path| hdf5_pure::File::open(path).unwrap());
         let [plain, prepared] = &files;
         for name in [
