@@ -20,6 +20,7 @@ separate compatibility checks.
   [sampling policy](fragment_length_sampling.md) follows original kallisto's 10,000-observation
   goal and 8 MiB sequence buffers. With several threads the sample can exceed the goal; it is
   fixed for a given input and thread count, whereas original kallisto's depends on worker timing.
+  `--fragment-length-threads` fixes it for all thread counts.
 - Single-end quantification requires a fragment mean and standard deviation (`-l` and `-s`).
 - Different fragment models can change effective lengths, EM convergence and ambiguous isoform
   estimates even when EC counts match. Matching upstream behavior establishes compatibility;
@@ -83,7 +84,9 @@ processing. Genome BAM output requires matching GTF annotations and chromosome l
 ## Output
 
 Quantification writes `abundance.tsv` and `run_info.json`; HDF5 is enabled by default.
-`--plaintext` writes bootstrap TSVs instead of HDF5. HDF5 uses DEFLATE level 1 and chunks
+`--plaintext` writes bootstrap TSVs instead of HDF5. `--bootstrap-matrix` writes bootstrap samples in
+[a smaller layout](usage.md#bootstrap-samples) that kallisto and sleuth do not have. `run_info.json` has fields that kallisto's does
+not have, among them `match_cache` and `fragment_lengths`. [Class files](class-files.md) are a format of kallistors. HDF5 uses DEFLATE level 1 and chunks
 bounded to 16,384 elements. Dataset schemas and values can be checked independently with
 `scripts/check_hdf5_output.py` using native HDF5 through h5py.
 
@@ -91,4 +94,5 @@ Bootstrap samples start from random points and stop separately for each group of
 kallisto, which start from equal abundances. `quant --classic` keeps kallisto's rules. For the same counts of
 equivalence classes, seed and effective lengths, samples are the same with any number of threads. Paired-end runs with
 different numbers of threads can sample other fragment lengths, which changes effective lengths and thus the values
-slightly. Samples differ between quantifiers and between versions before and after 0.10.
+slightly; `--fragment-length-threads` avoids this. Samples differ between quantifiers, between versions before and after 0.10, and
+slightly between 0.10 and 0.11: since 0.11 a sample does not depend on how many are requested.

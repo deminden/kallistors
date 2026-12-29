@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.11.0
+
+See the [0.11.0 release notes](docs/releases/0.11.0.md).
+
+### Added
+
+- `quant --save-classes` writes the class counts of a sample to a small file, and `quant --from-classes` quantifies from such files
+  without the reads. `--classes-only` maps the reads and writes only this file. `--all-strands` keeps the counts for all strand options. `kallistors classes` merges any number of files, makes
+  dictionaries that files can share, and lists and exports samples. See [class files](docs/class-files.md).
+- `quant --fragment-length-threads` fixes the sample of fragment lengths, so that results do not depend on the thread count.
+- `run_info.json` records the fragment lengths and how they were sampled.
+- `quant --bootstrap-matrix` writes bootstrap samples as one compressed matrix, less than half as large.
+- Library: the module `classes`; `PseudoalignOptions::fragment_length_threads`; `write_abundance_h5_with` and `BootstrapLayout`;
+  `write_json_with_settings`.
+
+### Changed
+
+- A bootstrap sample no longer depends on how many are requested. **Values differ slightly from 0.10.0.**
+- Library: `PseudoalignOptions` and `OrientationCounts` have new fields. Counting both orientations also works without a strand filter.
+
 ## 0.10.0
 
 See the [0.10.0 release notes](docs/releases/0.10.0.md).

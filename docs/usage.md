@@ -17,6 +17,16 @@ Quantification writes `abundance.tsv`, `run_info.json` and, by default, `abundan
 in the output directory. Field names and HDF5 structure follow kallisto conventions.
 Use `--plaintext` to omit HDF5 output and write any bootstrap results as TSV files.
 
+Paired-end results depend slightly on the thread count, through the sample of fragment lengths. If runs with different thread
+counts have to agree, give all of them the same `--fragment-length-threads N`; `run_info.json` records the sample. See
+[fragment sampling](fragment_length_sampling.md#configuration).
+
+### Keep the class counts
+
+With `--save-classes`, `quant` also writes `classes.kec`, and with `--classes-only` nothing else. It is a small file (0.7 to 3 MB for most human libraries) from which the
+sample can be quantified again without its reads, for example with more bootstrap samples. Many samples can be merged into one file. See
+[class files](class-files.md).
+
 ### Quantify a batch of samples
 
 `quant --batch` loads and prepares the index once, then quantifies each sample in manifest
@@ -57,7 +67,8 @@ kallistors quant -i transcripts.idx -o counts -t 8 --rf-stranded \
 The same strand flags apply to single-end reads together with `--single -l MEAN -s SD`.
 Choose only one strand flag; omit both for an unstranded library.
 
-If you need the counts of both orientations, Rust programs can get them
+If the strand is not known yet, `--save-classes --all-strands` keeps the counts for all three choices, to
+[choose one later](class-files.md#strands). Rust programs can get the counts of both orientations
 [in one mapping pass](development.md#count-both-library-orientations-in-one-pass).
 
 ### Default and classic engine
@@ -138,6 +149,21 @@ kallistors quant \
 HDF5 stores bootstrap count vectors under `/bootstrap/bs*`; `--plaintext` writes
 `bs_abundance_*.tsv`. The HDF5 layout is compatible with original kallisto and works with sleuth and with edgeR's
 `catchKallisto`, but bootstrap values differ.
+
+A sample depends on the seed and its number only: the first 20 of `-b 100` are those of `-b 20`.
+
+`--bootstrap-matrix` writes all samples as one matrix instead of one vector for each. It has the expressed transcripts only and
+rounds to single precision, with a relative error below 1e-5. For 100 samples of an airway library, `abundance.h5` takes 64 MB instead
+of 150 MB. **Programs for kallisto output do not know this layout**, so it is not the default. In Python:
+
+```python
+import h5py, numpy as np
+with h5py.File("abundance.h5") as f:
+    rows = f["bootstrap_matrix/transcripts"][:]         # places of the rows in aux/ids and est_counts
+    draws = f["bootstrap_matrix/est_counts"][:]         # one row per transcript, one column per sample
+    all_draws = np.zeros((f["est_counts"].size, draws.shape[1]), np.float32)
+    all_draws[rows] = draws                             # the other transcripts are zero in all samples
+```
 
 Every sample resamples the reads and starts the EM from a random point. Transcripts that the reads cannot tell apart therefore
 vary strongly between samples. Fifty samples add 1 to 15 seconds for human libraries at 8 threads (Apple M5). See the

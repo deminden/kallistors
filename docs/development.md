@@ -21,8 +21,8 @@ Serial quantification APIs use one thread. For parallel EM, call
 `quant -t N` uses N threads for mapping and EM in successive phases. HDF5 output uses
 bounded chunks.
 
-Exhaustive `PseudoalignOptions` literals must include `fragment_length_samples` and
-`match_cache_size`. Use `..PseudoalignOptions::default()` for the 10,000-observation goal
+Exhaustive `PseudoalignOptions` literals must include `fragment_length_samples`,
+`fragment_length_threads` and `match_cache_size`. Use `..PseudoalignOptions::default()` for the 10,000-observation goal
 and automatic [match-cache budget](match-cache.md). Set `fragment_length_samples` to zero
 to collect all qualifying fragment observations. This option controls fragment estimation;
 every read pair still contributes to EC counting. See the
@@ -453,7 +453,8 @@ See the benchmark guide for runnable commands, manifests, trimming and reporting
 
 | Responsibility | Modules |
 | --- | --- |
-| CLI orchestration | `commands/{quant,pseudoalign,bus}.rs` |
+| CLI orchestration | `commands/{quant,pseudoalign,bus,classes}.rs`; `commands/quant/` has the options, batches, estimates, output and class files of `quant` |
+| Class files | `classes/file.rs` reads and writes sections, `directory.rs` beside it finds them, `lists.rs`, `sample.rs`, `reference.rs` and `numbers.rs` encode them, and `merge.rs` adds samples. See the [format](class-files.md#format) |
 | Graph construction | `index/graph_build.rs` coordinates `graph_build/{collection,compaction,joins,locations,payloads,minimizers}.rs` |
 | Exact graph lookup and edge storage | `index/graph_build/{lookup,edges,keys,relative_edges,sparse_locations}.rs` |
 | Index loading | `pseudoalign/bifrost.rs` exposes constructors; `bifrost/{loader,encoded,ec_storage,block_annotations,minz_positions,buckets,decoding}.rs` own loading, storage and decoding; `bifrost/tables.rs` writes and reads the optional tables beside an index |

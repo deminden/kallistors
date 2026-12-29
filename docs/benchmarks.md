@@ -22,7 +22,7 @@ The quantification, PBMC and index times of version 0.8.1 are in the
 [README](../README.md#comparison-with-original-kallisto) and as
 [individual runs](quantification-0.8.1-results.json); those of 0.8.0 are [here](quantification-0.8.0-results.json). The three reports above used 0.6.0.
 0.9.0 adds a library function, 0.9.1 replaces C dependencies, and 0.9.2 fixes the iteration limit for library callers. None changes
-the results or speed of the command line. 0.10.0 changes bootstrap samples only; see its [measurements](releases/0.10.0.md#measurements).
+the results or speed of the command line. 0.10.0 changes bootstrap samples only; see its [measurements](releases/0.10.0.md#measurements). 0.11.0 adds [class files](class-files.md#size-and-speed).
 
 The reports link complete numeric exports and [frozen protocols](benchmark-provenance.json).
 The recipes below explain preparation and individual runner panels; the frozen protocols and

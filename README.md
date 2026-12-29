@@ -16,6 +16,8 @@ A high-performance Rust implementation of kallisto-style pseudoalignment and RNA
   including lookup tables that let `quant` load a GENCODE index in about 0.1 s. Also loads existing
   compatible indexes.
 - Writes kallisto-style `abundance.tsv`, `run_info.json`, and default `abundance.h5` output.
+- **Quantify again without the reads**: an optional [class file](docs/class-files.md) of 0.7 to 3 MB for most human samples gives the same
+  abundances and bootstrap samples as the reads. Thousands of samples can share one file.
 - Supports single-cell BUS workflows, including supported BAM input and output modes.
 - Uses memory-efficient storage, exact-match caching and efficient parallel processing.
 
@@ -173,6 +175,10 @@ kallistors quant -i transcripts.idx -o single_out -t 8 \
 # Quantify multiple samples with one index load
 kallistors quant -i transcripts.idx -o results -t 8 --batch samples.tsv
 
+# Keep the class counts, and quantify from them later without the reads
+kallistors quant -i transcripts.idx -o counts -t 8 --save-classes reads_1.fq.gz reads_2.fq.gz
+kallistors quant -i transcripts.idx -o again -t 8 -b 100 --from-classes counts/classes.kec
+
 # Mature plus nascent RNA: give both FASTA files, then quantify as above
 kallistors index -i nac.idx -t 8 mature.fa.gz nascent.fa.gz
 
@@ -217,12 +223,12 @@ sampling.
 
 ## Documentation
 
-- [Command-line guide](docs/usage.md) and [compatibility details](docs/compatibility.md).
+- [Command-line guide](docs/usage.md), [class files](docs/class-files.md) and [compatibility details](docs/compatibility.md).
 - [Benchmark methodology](docs/benchmarks.md) and full results for
   [Salmon/piscem](docs/salmon-piscem-results.md), [original kallisto](docs/kallisto-comparison-results.md)
   and [mapping-only tools](docs/mapping-comparison-results.md).
 - [Development guide](docs/development.md): Rust API examples, testing, debugging and source layout.
-- [Release notes](docs/releases/0.10.0.md).
+- [Release notes](docs/releases/0.11.0.md).
 
 ## Contributing
 

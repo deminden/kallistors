@@ -72,6 +72,7 @@ runs and frozen input/tool provenance:
   sequence-bias correction and bootstrap samples.
 - From Rust, count both library orientations in one mapping pass, with the fragments that belong
   to a single gene.
+- Keep the class counts of any number of samples in small files and quantify from them without the reads.
 - Write kallisto-style `abundance.tsv`, `run_info.json` and `abundance.h5` output.
 - Generate single-cell BUS output for supported technologies, including 10x Genomics,
   with supported FASTQ/BAM input and BAM output workflows.
@@ -116,7 +117,7 @@ for sequence-specific bias correction during quantification.
 
 ```toml
 [dependencies]
-kallistors = "0.10.0"
+kallistors = "0.11.0"
 ```
 
 The library exposes index construction/loading, pseudoalignment and transcript quantification.
@@ -133,7 +134,8 @@ outside the supported surface. Long-read filtering is available for BUS workflow
 - [Command-line guide](https://github.com/deminden/kallistors/blob/main/docs/usage.md)
 - [Rust API examples](https://github.com/deminden/kallistors/blob/main/docs/development.md#using-the-rust-library)
 - [Supported behavior and compatibility limits](https://github.com/deminden/kallistors/blob/main/docs/compatibility.md)
+- [Class files](https://github.com/deminden/kallistors/blob/main/docs/class-files.md)
 - [Match-cache memory settings](https://github.com/deminden/kallistors/blob/main/docs/match-cache.md)
-- [0.10.0 release notes](https://github.com/deminden/kallistors/blob/v0.10.0/docs/releases/0.10.0.md)
+- [0.11.0 release notes](https://github.com/deminden/kallistors/blob/v0.11.0/docs/releases/0.11.0.md)
 
 Licensed under the MIT License; see the included `LICENSE` file.

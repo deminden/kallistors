@@ -45,8 +45,19 @@ Both `quant` and `pseudoalign` accept `--fragment-length-samples N`. The default
 counting and EM implementations with an identical observation model. For the Rust API, set
 `PseudoalignOptions::fragment_length_samples`.
 
+`quant --fragment-length-threads W` sets the `W` of the rule above, whatever `-t` is. The default is the thread count, as in earlier versions
+and in original kallisto. Runs with the same `W` have the same sample and the same abundances with any `-t`. Use it when a data set is processed on
+machines with different thread counts, or to repeat an earlier run: `--fragment-length-threads 4` gives the results of `-t 4`. With `1` the
+sample never exceeds the goal. The Rust option is `PseudoalignOptions::fragment_length_threads`.
+
 Paired `quant` reports the actual observation count, mean, and standard deviation. The actual
-count may exceed the requested goal with multiple threads.
+count may exceed the requested goal with multiple threads. `run_info.json` records the sample:
+
+```json
+"fragment_lengths": {"mean":143.696,"sd":49.904,"sampled":11775,"requested_samples":10000,"sampling_threads":8}
+```
+
+With single reads it has the given mean and standard deviation only.
 
 ## Validation
 
@@ -77,7 +88,7 @@ fragment model, within-program variation and one-versus-eight-thread comparison.
 effective lengths, expressed-target percentiles and within-program variation together.
 Agreement with one upstream estimate does not establish biological accuracy.
 
-For a fragment model that does not depend on the thread count, `--fragment-length-samples 0`
+For a fragment model that does not depend on the thread count, fix `--fragment-length-threads`, or use `--fragment-length-samples 0`, which
 uses all qualifying observations. It can add processing work and produces a different model
 from the default sampled run. Replaying an identical saved histogram and EC map with matched EM
 settings isolates implementation differences from sampling differences.
