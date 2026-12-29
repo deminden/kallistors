@@ -1,6 +1,50 @@
-# Paired fragment-length sampling
+# Fragment lengths and the thread count
 
-## Behavior
+## In short
+
+- Paired-end runs estimate fragment lengths from the first 10,000 or so read pairs that map to a single transcript. The more threads, the more pairs are used, as in
+  kallisto. Results with different `-t` therefore differ slightly.
+- With the same `-t`, results of kallistors are always the same.
+- For the same results with any `-t`, add `--fragment-length-threads N` with the same `N` to all runs.
+- Single-end runs use the given `-l` and `-s` and do not depend on the thread count.
+
+## Choose a setting
+
+| You want | Use |
+| --- | --- |
+| One machine, always the same `-t` | Nothing |
+| Runs on several machines or cluster jobs with different thread counts | `--fragment-length-threads 4` in all runs. Any number does, if it is always the same |
+| The results of an earlier run, with another `-t` | `--fragment-length-threads` with the earlier thread count |
+| Exactly the requested number of fragments | `--fragment-length-threads 1` |
+| All fragments of the library | `--fragment-length-samples 0`. It takes longer |
+
+`run_info.json` records what was used, so that you can check whether two runs are comparable:
+
+```json
+"fragment_lengths": {"mean":143.696,"sd":49.904,"sampled":11775,"requested_samples":10000,"sampling_threads":8}
+```
+
+`sampled` is the number of fragments used, `requested_samples` the value of `--fragment-length-samples` and `sampling_threads` that of
+`--fragment-length-threads` or `-t`. With single reads there are only the given mean and standard deviation. [Class files](class-files.md) keep the fragment lengths, too: quantifying from
+one gives the same result with any `-t`.
+
+### How much it matters
+
+The muscle library SRR13638690 with 4.4 million read pairs, quantified with different samples of fragments:
+
+| Setting | Fragments used | Mean length | Largest difference from 4 threads | Transcripts that differ by more than 1 read |
+| --- | ---: | ---: | ---: | ---: |
+| `--fragment-length-threads 1` | 10,000 | 143.45 | 3.5 reads | 20 |
+| `--fragment-length-threads 2` | 10,260 | 143.54 | 2.7 reads | 2 |
+| `--fragment-length-threads 4` | 10,751 | 143.57 | — | — |
+| `--fragment-length-threads 8` | 11,775 | 143.70 | 2.8 reads | 20 |
+| `--fragment-length-threads 16` | 13,803 | 143.74 | 4.0 reads | 36 |
+| `--fragment-length-samples 0` | 44,623 | 143.72 | 3.7 reads | 25 |
+
+More than 99.9% of the 20,743 transcripts with at least 10 reads were within 1% in all of these. The difference is small, but it makes a comparison of
+files fail and can matter for short transcripts. Counts of equivalence classes and the mapping rate do not depend on this setting at all.
+
+## Behavior in detail
 
 Paired quantification estimates its fragment-length distribution from uniquely assigned pairs
 whose existing graph matches support a valid fragment length. The histogram determines
@@ -46,18 +90,11 @@ counting and EM implementations with an identical observation model. For the Rus
 `PseudoalignOptions::fragment_length_samples`.
 
 `quant --fragment-length-threads W` sets the `W` of the rule above, whatever `-t` is. The default is the thread count, as in earlier versions
-and in original kallisto. Runs with the same `W` have the same sample and the same abundances with any `-t`. Use it when a data set is processed on
-machines with different thread counts, or to repeat an earlier run: `--fragment-length-threads 4` gives the results of `-t 4`. With `1` the
-sample never exceeds the goal. The Rust option is `PseudoalignOptions::fragment_length_threads`.
+and in original kallisto. The Rust option is `PseudoalignOptions::fragment_length_threads`.
 
 Paired `quant` reports the actual observation count, mean, and standard deviation. The actual
-count may exceed the requested goal with multiple threads. `run_info.json` records the sample:
-
-```json
-"fragment_lengths": {"mean":143.696,"sd":49.904,"sampled":11775,"requested_samples":10000,"sampling_threads":8}
-```
-
-With single reads it has the given mean and standard deviation only.
+count may exceed the requested goal with multiple threads. `run_info.json` records the
+[sample](#choose-a-setting).
 
 ## Validation
 

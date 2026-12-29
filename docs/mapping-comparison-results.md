@@ -120,7 +120,7 @@ One initial Themisto nascent warmup failed with “Error writing to file” afte
 
 ### Build-time comparison with kallistors
 
-The retained kallistors construction medians are **11.123517 s** on GENCODE and **98.687386 s** on mature + nascent, each from one warmup and three builds on this host and the same target sets. The fresh competitor/kallistors median ratios are **4.16× for Fulgor** and **18.08× for Themisto** on GENCODE, and **15.25× for Themisto** on mature + nascent. The [README construction table](../README.md#index-construction) also includes original kallisto, Salmon and piscem with the same warmup-plus-three method.
+The retained kallistors construction medians are **11.123517 s** on GENCODE and **98.687386 s** on mature + nascent, each from one warmup and three builds on this host and the same target sets. The fresh competitor/kallistors median ratios are **4.16× for Fulgor** and **18.08× for Themisto** on GENCODE, and **15.25× for Themisto** on mature + nascent. The [README construction table](performance.md#index-construction) also includes original kallisto, Salmon and piscem with the same warmup-plus-three method.
 
 ### Recorded setup failures and resource recovery
 

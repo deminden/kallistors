@@ -10,8 +10,10 @@ pub struct QuantArgs {
     /// names of the transcripts.
     #[arg(short = 'i', long, required_unless_present = "from_classes")]
     pub(crate) index: Option<PathBuf>,
+    /// Directory for the results.
     #[arg(short = 'o', long = "output-dir", alias = "out")]
     pub(crate) out_dir: PathBuf,
+    /// Threads for mapping, estimates and output.
     #[arg(short = 't', long, default_value_t = 1)]
     pub(crate) threads: usize,
     /// Aggregate match-cache budget across workers; auto scales with threads.
@@ -21,10 +23,13 @@ pub struct QuantArgs {
     /// faster; its estimated counts can differ in the last digits.
     #[arg(long)]
     pub(crate) classic: bool,
+    /// Print how long each stage takes.
     #[arg(long)]
     pub(crate) timings: bool,
+    /// Single-end reads; needs -l and -s.
     #[arg(long)]
     pub(crate) single: bool,
+    /// Mean fragment length of single-end reads.
     #[arg(short = 'l', long = "fragment-length")]
     pub(crate) fragment_length: Option<f64>,
     /// Qualifying paired fragments used to estimate length; 0 uses all.
@@ -34,26 +39,38 @@ pub struct QuantArgs {
     /// many are used [default: the number of threads].
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     pub(crate) fragment_length_threads: Option<u32>,
+    /// Standard deviation of the fragment lengths of single-end reads.
     #[arg(short = 's', long = "fragment-length-sd")]
     pub(crate) fragment_length_sd: Option<f64>,
+    /// Also count single-end reads whose fragment would reach past the end of a
+    /// transcript.
     #[arg(long)]
     pub(crate) single_overhang: bool,
+    /// Only count fragments whose first read is in the direction of the
+    /// transcript.
     #[arg(long)]
     pub(crate) fr_stranded: bool,
+    /// Only count fragments whose first read is in the opposite direction, as
+    /// from most dUTP kits.
     #[arg(long)]
     pub(crate) rf_stranded: bool,
+    /// Correct for sequence bias; needs --transcripts.
     #[arg(long)]
     pub(crate) bias: bool,
+    /// FASTA file of the transcripts in the index, for --bias.
     #[arg(long)]
     pub(crate) transcripts: Option<PathBuf>,
+    /// Number of bootstrap samples.
     #[arg(short = 'b', long = "bootstrap-samples", default_value_t = 0)]
     pub(crate) bootstrap_samples: usize,
+    /// Seed of the bootstrap samples.
     #[arg(long, default_value_t = 42)]
     pub(crate) seed: u64,
     /// Write bootstrap samples as one matrix of single precision, for expressed
     /// transcripts only. It is smaller, but only programs that know it read it.
     #[arg(long, conflicts_with = "plaintext")]
     pub(crate) bootstrap_matrix: bool,
+    /// Write bootstrap samples as text files, and no HDF5 file.
     #[arg(long)]
     pub(crate) plaintext: bool,
     /// Also write the class counts, from which the sample can be quantified
@@ -99,6 +116,7 @@ pub struct QuantArgs {
     /// Quantify samples from a TSV manifest using one prepared index.
     #[arg(long, conflicts_with = "reads", value_name = "MANIFEST")]
     pub(crate) batch: Option<PathBuf>,
+    /// One FASTQ file with --single, otherwise two. Can be gzip-compressed.
     #[arg(required_unless_present_any = ["batch", "from_classes"], num_args = 1..=2)]
     pub(crate) reads: Vec<PathBuf>,
 }

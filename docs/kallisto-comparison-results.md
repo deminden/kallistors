@@ -7,7 +7,7 @@ Fresh alternating controls, one warmup and three measured runs. Quantification a
 This report was measured with kallistors 0.6.0. Its times do not describe later versions;
 see the [0.8.1 measurements](releases/0.8.1.md#measurements), the
 [0.10.0 bootstrap measurements](releases/0.10.0.md#compared-with-original-kallisto) and the
-[README tables](../README.md#comparison-with-original-kallisto).
+[tables](performance.md#comparison-with-original-kallisto).
 
 ## Published evidence
 
@@ -115,7 +115,7 @@ inputs, build scratch and tool binaries. The main performance table reports medi
 | nascent | kallistors | 97.333, 98.687, 99.509 | 586.860 | 18.795 | 5.944 |
 
 Original/kallistors median build-time ratios are **10.92× on GENCODE** and **9.20× on
-mature + nascent**. The [combined construction table](../README.md#index-construction)
+mature + nascent**. The [combined construction table](performance.md#index-construction)
 also compares Salmon, piscem, Fulgor and Themisto on the same host, reference target sets and
 eight-thread budget. Every successful tool/reference entry uses one warmup and three measured
 builds. See the

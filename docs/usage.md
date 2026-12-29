@@ -1,6 +1,6 @@
 # Command-line guide
 
-Start with the [README quick start](../README.md#as-a-binary) for installation, index
+Start with the [README quick start](../README.md#quick-start) for installation, index
 construction, paired/single-end quantification and standard 10x BUS output. This guide
 covers additional options and protocols. Use `kallistors <command> --help` for the full
 option list, and check the [compatibility guide](compatibility.md) for supported combinations.
@@ -17,15 +17,38 @@ Quantification writes `abundance.tsv`, `run_info.json` and, by default, `abundan
 in the output directory. Field names and HDF5 structure follow kallisto conventions.
 Use `--plaintext` to omit HDF5 output and write any bootstrap results as TSV files.
 
-Paired-end results depend slightly on the thread count, through the sample of fragment lengths. If runs with different thread
-counts have to agree, give all of them the same `--fragment-length-threads N`; `run_info.json` records the sample. See
-[fragment sampling](fragment_length_sampling.md#configuration).
+### Get the same results with any thread count
 
-### Keep the class counts
+Paired-end results depend slightly on the thread count, because more threads sample a few more fragments to estimate their lengths, as in kallisto.
+Give all runs of a project the same number to avoid this:
 
-With `--save-classes`, `quant` also writes `classes.kec`, and with `--classes-only` nothing else. It is a small file (0.7 to 3 MB for most human libraries) from which the
-sample can be quantified again without its reads, for example with more bootstrap samples. Many samples can be merged into one file. See
-[class files](class-files.md).
+```bash
+kallistors quant -i transcripts.idx -o out_dir -t 8 --fragment-length-threads 4 reads_1.fq.gz reads_2.fq.gz
+```
+
+The result is that of `-t 4`, at the speed of 8 threads. `run_info.json` records the sample. See
+[which setting to choose](fragment_length_sampling.md#choose-a-setting).
+
+### Keep samples without their reads
+
+`--save-classes` also writes `classes.kec`, a file of 0.7 to 3 MB for most human libraries from which the sample can be quantified again.
+`--classes-only` writes only this file and does not quantify:
+
+```bash
+kallistors quant -i transcripts.idx -o counts/s1 -t 8 --classes-only s1_1.fq.gz s1_2.fq.gz
+kallistors classes merge -i transcripts.idx -o study.kec -t 8 counts
+kallistors quant --from-classes study.kec -o results -t 8 -b 100
+```
+
+| Command | Purpose |
+| --- | --- |
+| `kallistors classes merge` | Put any number of samples into one file, or add to one |
+| `kallistors classes dictionary` | Collect common classes, so that separate files get smaller |
+| `kallistors classes info` | List samples and how they were made |
+| `kallistors classes export` | Write the classes of a sample as text |
+
+The [guide to class files](class-files.md) has all options, examples for strands that are not known yet and for large archives on a cluster, and explains error
+messages.
 
 ### Quantify a batch of samples
 
@@ -68,7 +91,7 @@ The same strand flags apply to single-end reads together with `--single -l MEAN 
 Choose only one strand flag; omit both for an unstranded library.
 
 If the strand is not known yet, `--save-classes --all-strands` keeps the counts for all three choices, to
-[choose one later](class-files.md#strands). Rust programs can get the counts of both orientations
+[choose one later](class-files.md#strands-that-are-not-known-yet). Rust programs can get the counts of both orientations
 [in one mapping pass](development.md#count-both-library-orientations-in-one-pass).
 
 ### Default and classic engine
@@ -134,41 +157,17 @@ references in between.
 
 ### Bootstrap samples
 
-Use `-b/--bootstrap-samples` to request bootstrap samples and `--seed` to select the seed:
+`-b 100` adds 100 bootstrap samples, which show how uncertain the estimates are, and `--seed` selects others:
 
 ```bash
-kallistors quant \
-    -i path/to/index.idx \
-    -o out_dir \
-    -t 8 \
-    -b 100 \
-    --seed 42 \
-    reads_1.fq reads_2.fq
+kallistors quant -i transcripts.idx -o out_dir -t 8 -b 100 --seed 42 reads_1.fq reads_2.fq
 ```
 
-HDF5 stores bootstrap count vectors under `/bootstrap/bs*`; `--plaintext` writes
-`bs_abundance_*.tsv`. The HDF5 layout is compatible with original kallisto and works with sleuth and with edgeR's
-`catchKallisto`, but bootstrap values differ.
+They are in `abundance.h5` under `/bootstrap/bs*`, as sleuth and edgeR's `catchKallisto` expect, or in `bs_abundance_*.tsv` with `--plaintext`.
+`--bootstrap-matrix` stores them in less than half of the space, in a layout for your own scripts. Fifty samples add 1 to 15 seconds for human
+libraries at 8 threads (Apple M5).
 
-A sample depends on the seed and its number only: the first 20 of `-b 100` are those of `-b 20`.
-
-`--bootstrap-matrix` writes all samples as one matrix instead of one vector for each. It has the expressed transcripts only and
-rounds to single precision, with a relative error below 1e-5. For 100 samples of an airway library, `abundance.h5` takes 64 MB instead
-of 150 MB. **Programs for kallisto output do not know this layout**, so it is not the default. In Python:
-
-```python
-import h5py, numpy as np
-with h5py.File("abundance.h5") as f:
-    rows = f["bootstrap_matrix/transcripts"][:]         # places of the rows in aux/ids and est_counts
-    draws = f["bootstrap_matrix/est_counts"][:]         # one row per transcript, one column per sample
-    all_draws = np.zeros((f["est_counts"].size, draws.shape[1]), np.float32)
-    all_draws[rows] = draws                             # the other transcripts are zero in all samples
-```
-
-Every sample resamples the reads and starts the EM from a random point. Transcripts that the reads cannot tell apart therefore
-vary strongly between samples. Fifty samples add 1 to 15 seconds for human libraries at 8 threads (Apple M5). See the
-[0.10.0 notes](releases/0.10.0.md) for the method, measurements and simulations. `--classic` computes samples as versions
-before 0.10 did, from equal abundances and in double precision, which takes much longer. See [output compatibility](compatibility.md#output).
+The [guide to bootstrap samples](bootstraps.md) covers how many to use, the compact layout with examples in Python and R, passing samples to other programs, and the method.
 
 ### Sequence-bias correction
 

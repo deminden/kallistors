@@ -41,6 +41,9 @@ pub enum BootstrapStart {
 /// Bootstrap samples to draw.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BootstrapOptions {
+    /// Number of the first sample. A sample is the same whichever others are
+    /// drawn with it, so that many can be computed and used in parts.
+    pub first: usize,
     pub samples: usize,
     pub seed: u64,
     pub start: BootstrapStart,
@@ -61,8 +64,9 @@ impl Plan {
     fn new(layouts: &Layouts, bootstrap: BootstrapOptions, options: QuantOptions) -> Self {
         let sampling = Resampler::new(&layouts.reads);
         let mut seeds = SplitMix64::new(bootstrap.seed);
-        let (seeds, starts): (Vec<_>, Vec<_>) = (0..bootstrap.samples)
+        let (seeds, starts): (Vec<_>, Vec<_>) = (0..bootstrap.first + bootstrap.samples)
             .map(|_| (seeds.next_u64(), seeds.next_u64()))
+            .skip(bootstrap.first)
             .unzip();
         let counts = seeds
             .into_par_iter()
@@ -182,7 +186,7 @@ halve!(16 to 8, 8 to 4, 4 to 2, 2 to 1);
 
 /// Resample the reads and estimate the counts of every sample with this
 /// engine. Returns the estimated counts of each sample. They do not depend on
-/// `threads`, on the order of the classes or on how many samples are asked for.
+/// `threads`, on the order of the classes or on which samples are asked for.
 pub fn bootstrap_counts_grouped(
     input: &EcCountsInput,
     eff_lens: &[f64],
@@ -196,10 +200,11 @@ pub fn bootstrap_counts_grouped(
         return Ok(vec![vec![start; eff_lens.len()]; bootstrap.samples]);
     }
     if !fits(input, eff_lens.len()) {
-        let BootstrapOptions { samples, seed, .. } = bootstrap;
-        let samples =
-            bootstrap_quantify_threaded(input, eff_lens, samples, seed, options, threads)?;
-        return Ok(samples.into_iter().map(|s| s.est_counts).collect());
+        let BootstrapOptions { first, seed, .. } = bootstrap;
+        let end = first + bootstrap.samples;
+        let samples = bootstrap_quantify_threaded(input, eff_lens, end, seed, options, threads)?;
+        let samples = samples.into_iter().skip(first);
+        return Ok(samples.map(|s| s.est_counts).collect());
     }
     Ok(thread_pool(threads)?.install(|| {
         let clock = std::time::Instant::now();

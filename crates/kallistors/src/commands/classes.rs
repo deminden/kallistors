@@ -55,6 +55,7 @@ pub struct MergeArgs {
 
 #[derive(Debug, clap::Args)]
 pub struct DictionaryArgs {
+    /// File to write.
     #[arg(short = 'o', long)]
     output: PathBuf,
     /// Index of the samples, if no file has the names of the transcripts.
@@ -69,10 +70,12 @@ pub struct DictionaryArgs {
 
 #[derive(Debug, clap::Args)]
 pub struct ExportArgs {
+    /// Class file.
     file: PathBuf,
     /// Needed if the file has more than one sample.
     #[arg(long)]
     sample: Option<String>,
+    /// Dictionary that the file was made with.
     #[arg(long, value_name = "FILE")]
     class_dictionary: Option<PathBuf>,
     /// Tab-separated file to write: class, count and transcript numbers, as

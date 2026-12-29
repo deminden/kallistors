@@ -18,7 +18,7 @@ repetition before taking the median; pipeline peak RSS is the maximum stage peak
 
 This report was measured with kallistors 0.6.0. Its times do not describe later versions;
 see the [0.8.1 measurements](releases/0.8.1.md#measurements) and the
-[README tables](../README.md#comparison-with-original-kallisto).
+[tables](performance.md#comparison-with-original-kallisto).
 
 ## Full quantification
 

@@ -18,7 +18,8 @@ See the [0.11.0 release notes](docs/releases/0.11.0.md).
 ### Changed
 
 - A bootstrap sample no longer depends on how many are requested. **Values differ slightly from 0.10.0.**
-- Library: `PseudoalignOptions` and `OrientationCounts` have new fields. Counting both orientations also works without a strand filter.
+- Library: `PseudoalignOptions`, `BootstrapOptions` and `OrientationCounts` have new fields. With `BootstrapOptions::first`, samples can be
+  computed in parts. Counting both orientations also works without a strand filter.
 
 ## 0.10.0
 

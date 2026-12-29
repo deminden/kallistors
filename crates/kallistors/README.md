@@ -72,7 +72,9 @@ runs and frozen input/tool provenance:
   sequence-bias correction and bootstrap samples.
 - From Rust, count both library orientations in one mapping pass, with the fragments that belong
   to a single gene.
-- Keep the class counts of any number of samples in small files and quantify from them without the reads.
+- Keep samples in small [class files](https://github.com/deminden/kallistors/blob/main/docs/class-files.md), about 3 MB each, and quantify them again without
+  the reads. Thousands of samples can share one file.
+- Pass bootstrap samples to other Rust programs in memory.
 - Write kallisto-style `abundance.tsv`, `run_info.json` and `abundance.h5` output.
 - Generate single-cell BUS output for supported technologies, including 10x Genomics,
   with supported FASTQ/BAM input and BAM output workflows.
@@ -104,6 +106,10 @@ kallistors quant -i transcripts.idx -o paired_out -t 8 reads_1.fq.gz reads_2.fq.
 kallistors quant -i transcripts.idx -o single_out -t 8 \
   --single -l 200 -s 20 reads.fq.gz
 
+# Keep only the class file of a sample, and quantify from it later
+kallistors quant -i transcripts.idx -o counts/s1 -t 8 --classes-only reads_1.fq.gz reads_2.fq.gz
+kallistors quant -i transcripts.idx -o results -t 8 -b 100 --from-classes counts/s1/classes.kec
+
 # Generate BUS output for a 10x Genomics v3 library
 kallistors bus -i transcripts.idx -o bus_out -t 8 -x 10XV3 reads_1.fq.gz reads_2.fq.gz
 ```
@@ -134,7 +140,7 @@ outside the supported surface. Long-read filtering is available for BUS workflow
 - [Command-line guide](https://github.com/deminden/kallistors/blob/main/docs/usage.md)
 - [Rust API examples](https://github.com/deminden/kallistors/blob/main/docs/development.md#using-the-rust-library)
 - [Supported behavior and compatibility limits](https://github.com/deminden/kallistors/blob/main/docs/compatibility.md)
-- [Class files](https://github.com/deminden/kallistors/blob/main/docs/class-files.md)
+- [Class files](https://github.com/deminden/kallistors/blob/main/docs/class-files.md) and [bootstrap samples](https://github.com/deminden/kallistors/blob/main/docs/bootstraps.md)
 - [Match-cache memory settings](https://github.com/deminden/kallistors/blob/main/docs/match-cache.md)
 - [0.11.0 release notes](https://github.com/deminden/kallistors/blob/v0.11.0/docs/releases/0.11.0.md)
 

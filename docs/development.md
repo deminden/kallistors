@@ -13,7 +13,7 @@ minimum supported Rust version in the root `Cargo.toml`. Source builds use
 
 ## Using the Rust library
 
-Add the dependency shown in the [README](../README.md#as-a-crate), then use the examples
+Add the dependency shown in the [README](../README.md#rust-library), then use the examples
 below to build an index or quantify paired-end reads.
 
 Serial quantification APIs use one thread. For parallel EM, call

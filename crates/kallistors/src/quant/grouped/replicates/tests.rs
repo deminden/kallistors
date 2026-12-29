@@ -94,6 +94,7 @@ fn samples_equal_a_plain_em_at_any_width_and_thread_count() {
             };
             for samples in [1, 2, 3, 5, 13] {
                 let bootstrap = BootstrapOptions {
+                    first: 0,
                     samples,
                     seed: 7,
                     start,
@@ -124,8 +125,9 @@ fn samples_equal_a_plain_em_at_any_width_and_thread_count() {
 fn a_split_component_gives_the_samples_of_the_same_model_on_any_team() {
     let (input, lengths) = super::super::tests::input(900, 60, 14_000);
     let lengths: Vec<f64> = lengths.iter().map(|&l| f64::from(l)).collect();
-    let run = |samples, threads| {
+    let part = |first, samples, threads| {
         let bootstrap = BootstrapOptions {
+            first,
             samples,
             seed: 3,
             ..Default::default()
@@ -139,12 +141,14 @@ fn a_split_component_gives_the_samples_of_the_same_model_on_any_team() {
         )
         .unwrap()
     };
+    let run = |samples, threads| part(0, samples, threads);
     assert!(Layouts::new(&input, &lengths).items[0].component.parallel);
     let nine = run(9, 1);
     assert_eq!(nine, run(9, 4));
     // Neither the samples beside one nor their number matters to it.
     for samples in [1, 3, 8] {
         assert_eq!(nine[..samples], run(samples, 2), "{samples} samples");
+        assert_eq!(nine[samples..], part(samples, 9 - samples, 2));
     }
     let reads: u32 = input.counts.iter().sum();
     for sample in &nine {
@@ -164,6 +168,7 @@ fn random_starts_show_what_the_reads_cannot_tell_apart() {
     };
     let spread = |start| {
         let bootstrap = BootstrapOptions {
+            first: 0,
             samples: 40,
             seed: 1,
             start,

@@ -1,7 +1,7 @@
 # Compatibility
 
 kallistors supports kallisto v13 indexes, paired/single-end quantification and the BUS modes
-described below. See the [README](../README.md#usage) for common commands and the
+described below. See the [README](../README.md#quick-start) for common commands and the
 [command-line guide](usage.md) for additional examples. Unlisted kallisto options require
 separate compatibility checks.
 
@@ -85,7 +85,7 @@ processing. Genome BAM output requires matching GTF annotations and chromosome l
 
 Quantification writes `abundance.tsv` and `run_info.json`; HDF5 is enabled by default.
 `--plaintext` writes bootstrap TSVs instead of HDF5. `--bootstrap-matrix` writes bootstrap samples in
-[a smaller layout](usage.md#bootstrap-samples) that kallisto and sleuth do not have. `run_info.json` has fields that kallisto's does
+[a smaller layout](bootstraps.md#compact-matrix) that kallisto and sleuth do not have. `run_info.json` has fields that kallisto's does
 not have, among them `match_cache` and `fragment_lengths`. [Class files](class-files.md) are a format of kallistors. HDF5 uses DEFLATE level 1 and chunks
 bounded to 16,384 elements. Dataset schemas and values can be checked independently with
 `scripts/check_hdf5_output.py` using native HDF5 through h5py.
