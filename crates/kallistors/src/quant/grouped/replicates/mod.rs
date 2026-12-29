@@ -182,7 +182,7 @@ halve!(16 to 8, 8 to 4, 4 to 2, 2 to 1);
 
 /// Resample the reads and estimate the counts of every sample with this
 /// engine. Returns the estimated counts of each sample. They do not depend on
-/// `threads` or on the order of the classes.
+/// `threads`, on the order of the classes or on how many samples are asked for.
 pub fn bootstrap_counts_grouped(
     input: &EcCountsInput,
     eff_lens: &[f64],

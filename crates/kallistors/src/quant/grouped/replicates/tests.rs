@@ -142,13 +142,10 @@ fn a_split_component_gives_the_samples_of_the_same_model_on_any_team() {
     assert!(Layouts::new(&input, &lengths).items[0].component.parallel);
     let nine = run(9, 1);
     assert_eq!(nine, run(9, 4));
-    // Which rows settle depends on the samples that run together. That
-    // can move the last round, which matters for few transcripts.
-    let three = run(3, 2);
-    let pairs = || nine.iter().flatten().zip(three.iter().flatten());
-    let differ = pairs().filter(|&(a, b)| (a - b).abs() > 1e-3 * (1.0 + b));
-    let differ = differ.count() * 1000 / pairs().count();
-    assert!(differ < 10, "{differ} of 1000 values");
+    // Neither the samples beside one nor their number matters to it.
+    for samples in [1, 3, 8] {
+        assert_eq!(nine[..samples], run(samples, 2), "{samples} samples");
+    }
     let reads: u32 = input.counts.iter().sum();
     for sample in &nine {
         let total: f64 = sample.iter().sum();

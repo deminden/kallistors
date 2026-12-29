@@ -1,7 +1,7 @@
 //! Several samples of a component, one in each lane.
 
 use super::lanes::{Lanes, Real};
-use super::settled::Settling;
+use super::settled::{Round, Settling};
 use super::*;
 
 /// `K` samples of one component.
@@ -88,32 +88,39 @@ impl<const K: usize> State<K> {
 
     /// The remaining samples, half as many lanes.
     pub(super) fn narrow<const H: usize>(self) -> State<H> {
-        let mut from = [0; H];
-        let mut lanes = [None; H];
-        let busy = (0..K).filter(|&k| self.lanes[k].is_some());
-        for ((from, lane), k) in from.iter_mut().zip(&mut lanes).zip(busy) {
-            *from = k;
-            *lane = self.lanes[k];
-        }
+        let mut busy = (0..K).filter(|&k| self.lanes[k].is_some());
+        let from: [Option<usize>; H] = std::array::from_fn(|_| busy.next());
         // Lanes without a sample must be empty, not copies.
-        let pick = |v: &Lanes<K>| {
-            std::array::from_fn(|h| if lanes[h].is_some() { v[from[h]] } else { 0.0 })
-        };
+        let pick = |v: &Lanes<K>| from.map(|k| k.map_or(0.0, |k| v[k]));
         let counts = self.counts.iter();
         State {
             x: self.x.iter().map(pick).collect(),
             single: self.single.iter().map(pick).collect(),
             counts: counts
-                .map(|unit| unit.iter().map(|c| from.map(|k| c[k])).collect())
+                .map(|unit| {
+                    let pick = |n: &[u32; K]| from.map(|k| k.map_or(0, |k| n[k]));
+                    unit.iter().map(pick).collect()
+                })
                 .collect(),
             scales: self
                 .scales
                 .iter()
                 .map(|unit| vec![[0.0; H]; unit.len()])
                 .collect(),
-            settling: self.settling.narrow(),
-            lanes,
+            settling: self.settling.narrow(from),
+            lanes: from.map(|k| self.lanes[k?]),
         }
+    }
+
+    /// Choose what the next round of a large component computes.
+    pub(super) fn schedule(&mut self, component: &Component) {
+        let last = self.last().contains(&true);
+        self.settling.schedule(component, last);
+    }
+
+    /// Lanes that need one more update.
+    pub(super) fn last(&self) -> [bool; K] {
+        self.lanes.map(|lane| lane.is_some_and(|lane| lane.last))
     }
 
     /// After a round: note which samples converged or are done, and give
@@ -125,18 +132,21 @@ impl<const K: usize> State<K> {
         next: &mut Range<usize>,
     ) -> bool {
         let Task { layout, plan, .. } = task;
-        self.settling.age += 1;
+        let waiting = self.settling.round == Round::Last;
+        self.settling.age += usize::from(!waiting);
         for (k, changed) in changed.into_iter().enumerate() {
             let Some(lane) = &mut self.lanes[k] else {
                 continue;
             };
+            if waiting && !lane.last {
+                continue;
+            }
             lane.rounds += 1;
             let converged = !changed && lane.rounds > plan.min_rounds + 1;
             let done = lane.last || lane.rounds >= plan.max_iter;
             if converged && !lane.last {
                 // kallisto's ending: zero tiny abundances, then one more update.
                 lane.last = true;
-                self.settling.complete = true;
                 self.zero_tiny(k, layout);
             }
             if done {

@@ -6,8 +6,8 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::lanes::{Lanes, apply, collect, scatter};
-use super::settled::{Moving, Round, moving_ranges};
+use super::lanes::{Lanes, Mask, apply, apply_groups, collect, keep, scatter};
+use super::settled::{Comparison, Moving, Round, moving_groups, unite};
 use super::*;
 
 /// Run until at most half of the lanes have a sample.
@@ -24,6 +24,7 @@ pub(super) fn together<const K: usize>(
         regions: team::Claims::new(component.region_units.len(), members),
         changed: std::array::from_fn(|_| AtomicBool::new(false)),
     };
+    state.schedule(component);
     let mut lead = Lead {
         view: View::new(state),
         done: false,
@@ -37,32 +38,31 @@ pub(super) fn together<const K: usize>(
         let member = context.index();
         let team = barrier.join();
         let mut sums = Vec::new();
+        let mut comparison = Comparison::default();
         // SAFETY of both: only the last member that waits changes anything.
         let look = || unsafe { (lead.all()[0].view, lead.all()[0].done) };
         let leading = || unsafe { &mut lead.part(0, 1)[0] };
         loop {
-            let (view, _) = look();
-            phases.collect(member, view, &mut sums);
-            team.wait(|| phases.units.reset());
-            phases.update(member, view);
-            team.wait(|| {
-                phases.regions.reset();
-                leading().turn(phases.take_changed(), view.round);
-            });
-            let compared = view.round == Round::Compared;
             let (view, done) = look();
             if done {
                 break;
             }
-            if compared {
-                phases.select(member, view);
+            phases.collect(member, view, &mut sums);
+            team.wait(|| phases.units.reset());
+            phases.update(member, view);
+            if view.round == Round::Compared {
+                team.wait(|| phases.regions.reset());
+                phases.select(member, view, &mut comparison);
                 team.wait(|| {
                     phases.units.reset();
                     leading().sorted();
                 });
                 phases.settle(member, look().0);
-                team.wait(|| phases.regions.reset());
             }
+            team.wait(|| {
+                phases.regions.reset();
+                leading().turn(phases.take_changed());
+            });
         }
     });
 }
@@ -77,18 +77,14 @@ struct Lead<'a, const K: usize> {
 }
 
 impl<const K: usize> Lead<'_, K> {
-    fn turn(&mut self, changed: [bool; K], round: Round) {
+    fn turn(&mut self, changed: [bool; K]) {
         self.done = !self.state.turn(changed, self.task, self.next);
-        if round != Round::Compared {
-            self.state.settling.schedule(&self.task.layout.component);
-        }
+        self.state.schedule(&self.task.layout.component);
         self.view = View::new(self.state);
     }
 
     fn sorted(&mut self) {
-        let component = &self.task.layout.component;
-        self.state.settling.sorted(component);
-        self.state.settling.schedule(component);
+        self.state.settling.sorted(&self.task.layout.component);
         self.view = View::new(self.state);
     }
 }
@@ -98,6 +94,8 @@ impl<const K: usize> Lead<'_, K> {
 #[derive(Clone, Copy)]
 struct View<const K: usize> {
     round: Round,
+    /// Lanes that need one more update.
+    last: [bool; K],
     x: team::Shared<Lanes<K>>,
     single: team::Shared<Lanes<K>>,
     counts: team::Shared<Vec<[u32; K]>>,
@@ -106,14 +104,16 @@ struct View<const K: usize> {
     settled: team::Shared<Lanes<K>>,
     moving: team::Shared<Moving<K>>,
     moving_regions: team::Shared<Vec<(u32, u32)>>,
-    ranges: team::Shared<Vec<Range<u16>>>,
+    groups: team::Shared<Vec<(u16, Mask<K>)>>,
 }
 
 impl<const K: usize> View<K> {
     fn new(state: &mut State<K>) -> Self {
+        let last = state.last();
         let settling = &mut state.settling;
         Self {
             round: settling.round,
+            last,
             x: team::Shared::new(&mut state.x),
             single: team::Shared::new(&mut state.single),
             counts: team::Shared::new(&mut state.counts),
@@ -122,7 +122,7 @@ impl<const K: usize> View<K> {
             settled: team::Shared::new(&mut settling.settled),
             moving: team::Shared::new(&mut settling.moving),
             moving_regions: team::Shared::new(&mut settling.moving_regions),
-            ranges: team::Shared::new(&mut settling.ranges),
+            groups: team::Shared::new(&mut settling.groups),
         }
     }
 }
@@ -178,7 +178,12 @@ impl<const K: usize> Phases<'_, K> {
                     // SAFETY: as above.
                     unsafe { view.before.part(region, REGION * SPAN) }.copy_from_slice(x);
                 }
-                apply(x, &acc, single, inverse)
+                let before = (view.round == Round::Last).then(|| x.to_vec());
+                let changed = apply(x, &acc, single, inverse);
+                if let Some(before) = before {
+                    keep(x, &before, view.last.map(|last| !last));
+                }
+                changed
             };
             for (all, changed) in self.changed.iter().zip(changed) {
                 if changed {
@@ -198,42 +203,27 @@ impl<const K: usize> Phases<'_, K> {
     ) -> [bool; K] {
         let first = region * REGION * SPAN;
         // SAFETY: see `Phases`; all of these are only read.
-        let (moving, regions, ranges, settled, single) = unsafe {
+        let (moving, regions, groups, settled, single) = unsafe {
             (
                 view.moving.all(),
                 view.moving_regions.all(),
-                &view.ranges.all()[region],
+                &view.groups.all()[region],
                 &view.settled.all()[first..],
                 &view.single.all()[first..],
             )
         };
-        let inverse = &self.component.inverse[first..];
-        let ranges = ranges
-            .iter()
-            .map(|r| usize::from(r.start)..usize::from(r.end));
-        for range in ranges.clone() {
-            acc[range.clone()].copy_from_slice(&settled[range]);
-        }
         let of = |u: usize| {
-            (
-                moving[u].unit.patterns.as_slice(),
-                moving[u].scales.as_slice(),
-            )
+            let m = &moving[u];
+            (m.unit.patterns.as_slice(), m.scales.as_slice())
         };
         add_region(region, &regions[region], of, acc);
-        let mut changed = [false; K];
-        for r in ranges {
-            let some = apply(
-                &mut x[r.clone()],
-                &acc[r.clone()],
-                &single[r.clone()],
-                &inverse[r],
-            );
-            for (all, some) in changed.iter_mut().zip(some) {
-                *all |= some;
-            }
-        }
-        changed
+        apply_groups(
+            groups,
+            x,
+            [settled, acc],
+            single,
+            &self.component.inverse[first..],
+        )
     }
 
     /// The lanes that changed in this round. The next one starts without any.
@@ -242,13 +232,13 @@ impl<const K: usize> Phases<'_, K> {
     }
 
     /// Find the settled rows of each unit.
-    fn select(&self, member: usize, view: View<K>) {
+    fn select(&self, member: usize, view: View<K>, comparison: &mut Comparison<K>) {
         // SAFETY: see `Phases`; the rest is only read.
         self.units.each(member, |unit| unsafe {
             let m = &mut view.moving.part(unit, 1)[0];
             let counts = &view.counts.all()[unit];
             let (before, x) = (view.before.all(), view.x.all());
-            m.select(&self.component.units[unit], counts, before, x);
+            m.select(&self.component.units[unit], counts, before, x, comparison);
         });
     }
 
@@ -256,20 +246,25 @@ impl<const K: usize> Phases<'_, K> {
     fn settle(&self, member: usize, view: View<K>) {
         self.regions.each(member, |region| {
             // SAFETY: see `Phases`; the rest is only read.
-            let (settled, ranges, moving, regions) = unsafe {
+            let (settled, groups, moving, regions) = unsafe {
                 (
                     view.settled.part(region, REGION * SPAN),
-                    &mut view.ranges.part(region, 1)[0],
+                    &mut view.groups.part(region, 1)[0],
                     view.moving.all(),
                     view.moving_regions.all(),
                 )
             };
-            let mut rows = [false; REGION];
+            let mut rows = [[0; K]; REGION];
             for &(unit, start) in &regions[region] {
-                let patterns = &moving[unit as usize].unit.patterns[start as usize..];
-                let groups = patterns.iter().map(|&p| (p >> 8) as usize);
-                let here = groups.take_while(|group| group / REGION == region);
-                here.for_each(|group| rows[group % REGION] = true);
+                let m = &moving[unit as usize];
+                let start = start as usize;
+                for (&p, lanes) in m.unit.patterns[start..].iter().zip(&m.lanes[start..]) {
+                    let group = (p >> 8) as usize;
+                    if group / REGION != region {
+                        break;
+                    }
+                    unite(&mut rows[group % REGION], lanes);
+                }
             }
             let part = region * REGION * SPAN..region * REGION * SPAN + settled.len();
             // SAFETY: both are only read.
@@ -279,7 +274,7 @@ impl<const K: usize> Phases<'_, K> {
                     &view.x.all()[part.clone()],
                 )
             };
-            moving_ranges(&rows, before, x, &self.component.inverse[part], ranges);
+            moving_groups(&rows, before, x, &self.component.inverse[part], groups);
             let mut acc = [[0.0; K]; REGION * SPAN];
             let units = &self.component.units;
             let of = |u: usize| (units[u].patterns.as_slice(), moving[u].settled.as_slice());

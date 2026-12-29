@@ -10,6 +10,26 @@ use super::*;
 pub(super) type Real = f32;
 pub(super) type Lanes<const K: usize> = [Real; K];
 
+/// All bits or none for each lane.
+pub(super) type Mask<const K: usize> = [u32; K];
+
+pub(super) fn any<const K: usize>(mask: &Mask<K>) -> bool {
+    let mut all = 0;
+    for &lane in mask {
+        all |= lane;
+    }
+    all != 0
+}
+
+/// Put values back in some lanes.
+pub(super) fn keep<const K: usize>(x: &mut [Lanes<K>], before: &[Lanes<K>], lanes: [bool; K]) {
+    for (x, before) in x.iter_mut().zip(before) {
+        for k in 0..K {
+            x[k] = if lanes[k] { before[k] } else { x[k] };
+        }
+    }
+}
+
 /// Abundances over length below this become zero before they are subnormal.
 const VANISHED: Real = 1e-30;
 
@@ -111,6 +131,14 @@ variants!(apply_at, apply_loop, (
     inverse: &[f64]
 ) -> [bool; K]);
 
+variants!(apply_groups_at, apply_groups_loop, (
+    groups: &[(u16, Mask<K>)],
+    x: &mut [Lanes<K>],
+    acc: [&[Lanes<K>]; 2],
+    single: &[Lanes<K>],
+    inverse: &[f64]
+) -> [bool; K]);
+
 /// Sum the members of every pattern.
 #[inline(always)]
 pub(super) fn gather<const K: usize>(patterns: &[u32], x: &[Lanes<K>], sums: &mut Vec<Lanes<K>>) {
@@ -157,6 +185,20 @@ pub(super) fn apply<const K: usize>(
 ) -> [bool; K] {
     // SAFETY: `best` is supported.
     unsafe { apply_at(Level::best(), x, acc, single, inverse) }
+}
+
+/// As `apply`, for some groups of transcripts and the given lanes of each.
+/// `acc` is in two parts.
+#[inline(always)]
+pub(super) fn apply_groups<const K: usize>(
+    groups: &[(u16, Mask<K>)],
+    x: &mut [Lanes<K>],
+    acc: [&[Lanes<K>]; 2],
+    single: &[Lanes<K>],
+    inverse: &[f64],
+) -> [bool; K] {
+    // SAFETY: `best` is supported.
+    unsafe { apply_groups_at(Level::best(), groups, x, acc, single, inverse) }
 }
 
 #[inline(always)]
@@ -237,6 +279,15 @@ fn scatter_loop<const K: usize>(
     }
 }
 
+/// The new value of a transcript in one lane, and whether it changed.
+#[inline(always)]
+fn update(x: Real, acc: Real, single: Real, inverse: Real) -> (Real, bool) {
+    let new = (single + x * acc) * inverse;
+    let limit = ALPHA_CHANGE_LIMIT as Real * inverse;
+    let changed = (new > limit) & ((new - x).abs() > ALPHA_CHANGE as Real * new);
+    (if new < VANISHED { 0.0 } else { new }, changed)
+}
+
 #[inline(always)]
 fn apply_loop<const K: usize>(
     x: &mut [Lanes<K>],
@@ -244,18 +295,43 @@ fn apply_loop<const K: usize>(
     single: &[Lanes<K>],
     inverse: &[f64],
 ) -> [bool; K] {
-    let mut changed = [0u32; K];
+    let mut all = [0u32; K];
     for (((x, acc), single), &inverse) in x.iter_mut().zip(acc).zip(single).zip(inverse) {
-        let inverse = inverse as Real;
-        let limit = ALPHA_CHANGE_LIMIT as Real * inverse;
         for k in 0..K {
-            let new = (single[k] + x[k] * acc[k]) * inverse;
-            let change = (new - x[k]).abs();
-            changed[k] |= u32::from((new > limit) & (change > ALPHA_CHANGE as Real * new));
-            x[k] = if new < VANISHED { 0.0 } else { new };
+            let (new, changed) = update(x[k], acc[k], single[k], inverse as Real);
+            all[k] |= u32::from(changed);
+            x[k] = new;
         }
     }
-    changed.map(|c| c != 0)
+    all.map(|c| c != 0)
+}
+
+#[inline(always)]
+fn apply_groups_loop<const K: usize>(
+    groups: &[(u16, Mask<K>)],
+    x: &mut [Lanes<K>],
+    acc: [&[Lanes<K>]; 2],
+    single: &[Lanes<K>],
+    inverse: &[f64],
+) -> [bool; K] {
+    let mut all = [0u32; K];
+    for (group, lanes) in groups {
+        let part = usize::from(*group) * SPAN..;
+        let acc = acc.map(|acc| acc[part.clone()].iter());
+        let [first, second] = acc;
+        let transcripts = x[part.clone()].iter_mut().zip(first.zip(second));
+        let fixed = single[part.clone()].iter().zip(&inverse[part]);
+        for ((x, (first, second)), (single, &inverse)) in transcripts.zip(fixed).take(SPAN) {
+            for k in 0..K {
+                let acc = first[k] + second[k];
+                let (new, changed) = update(x[k], acc, single[k], inverse as Real);
+                let (new, old) = (new.to_bits(), x[k].to_bits());
+                x[k] = Real::from_bits((new & lanes[k]) | (old & !lanes[k]));
+                all[k] |= u32::from(changed) & lanes[k];
+            }
+        }
+    }
+    all.map(|c| c != 0)
 }
 
 #[cfg(test)]
@@ -289,6 +365,10 @@ mod tests {
         let counts: Vec<[u32; K]> = (0..rows)
             .map(|_| std::array::from_fn(|_| next(50)))
             .collect();
+        let groups: Vec<(u16, Mask<K>)> = (0..groups as u16)
+            .step_by(3)
+            .map(|g| (g, std::array::from_fn(|_| next(2).wrapping_neg())))
+            .collect();
         let run = |level: Level| {
             let mut x = x.clone();
             let mut scales = vec![[9.0; K]; 300];
@@ -297,7 +377,18 @@ mod tests {
             let changed = unsafe {
                 collect_at(level, &unit, &x, &counts, &mut Vec::new(), &mut scales);
                 scatter_at(level, &unit.patterns, &scales, 0, &mut acc);
-                apply_at(level, &mut x, &acc, &single, &vec![0.001; n])
+                let changed = apply_at(level, &mut x, &acc, &single, &vec![0.001; n]);
+                (
+                    changed,
+                    apply_groups_at(
+                        level,
+                        &groups,
+                        &mut x,
+                        [&acc, &single],
+                        &single,
+                        &vec![0.002; n],
+                    ),
+                )
             };
             let bits =
                 |v: &[Lanes<K>]| -> Vec<u32> { v.iter().flatten().map(|v| v.to_bits()).collect() };
