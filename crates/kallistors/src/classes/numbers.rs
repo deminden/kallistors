@@ -137,12 +137,9 @@ fn read_part(bytes: &mut Bytes<'_>, values: &mut Vec<u32>, count: usize) -> Resu
         let frequency = bytes.count()?;
         let part = slots.get_mut(start..start.saturating_add(frequency));
         let part = part.filter(|_| usize::from(symbol) < SYMBOLS);
+        let part = part.ok_or_else(|| damaged("frequencies"))?;
         let (base, bits) = base(symbol.into());
-        for (offset, slot) in part
-            .ok_or_else(|| damaged("frequencies"))?
-            .iter_mut()
-            .enumerate()
-        {
+        for (offset, slot) in part.iter_mut().enumerate() {
             *slot = Slot {
                 frequency: frequency as u16,
                 offset: offset as u16,

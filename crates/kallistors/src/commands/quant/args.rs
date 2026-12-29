@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 #[derive(Debug, clap::Args)]
 #[group(skip)]
+#[command(group(clap::ArgGroup::new("class_output").multiple(true)))]
 pub struct QuantArgs {
     /// Not needed with --from-classes if a file or the dictionary has the
     /// names of the transcripts.
@@ -57,16 +58,19 @@ pub struct QuantArgs {
     pub(crate) plaintext: bool,
     /// Also write the class counts, from which the sample can be quantified
     /// again without its reads, to classes.kec in the output directory.
-    #[arg(long, conflicts_with = "from_classes")]
+    #[arg(long, group = "class_output", conflicts_with = "from_classes")]
     pub(crate) save_classes: bool,
+    /// Only write classes.kec: map the reads, but do not quantify them.
+    #[arg(long, group = "class_output", conflicts_with_all = ["from_classes", "bias", "bootstrap_samples", "bootstrap_matrix", "plaintext"])]
+    pub(crate) classes_only: bool,
     /// Keep the counts for both strands and without a strand filter.
-    #[arg(long, requires = "save_classes", conflicts_with = "bias")]
+    #[arg(long, requires = "class_output", conflicts_with = "bias")]
     pub(crate) all_strands: bool,
     /// Dictionary that class files refer to, from `kallistors classes`.
     #[arg(long, value_name = "FILE")]
     pub(crate) class_dictionary: Option<PathBuf>,
     /// Name of the sample in its class file [default: the output directory's].
-    #[arg(long, requires = "save_classes", conflicts_with = "batch")]
+    #[arg(long, requires = "class_output", conflicts_with = "batch")]
     pub(crate) sample_name: Option<String>,
     /// Quantify samples of class files instead of reads. Takes files,
     /// directories to search for *.kec, and @lists of files.

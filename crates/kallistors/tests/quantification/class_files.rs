@@ -151,6 +151,34 @@ fn paired_samples_are_the_same_from_their_classes() {
 }
 
 #[test]
+fn classes_can_be_all_that_is_written() {
+    let files = Fixture::new();
+    files.reads("a", 60);
+    fs::write(files.path("manifest.tsv"), "x\ta_1.fq\ta_2.fq\n").unwrap();
+    success(files.quant("both", "-i INDEX --save-classes a_1.fq a_2.fq"));
+    let printed = success(files.quant("only", "-i INDEX --classes-only a_1.fq a_2.fq"));
+    assert!(printed.starts_with("processed: 60, aligned: "), "{printed}");
+    let batch = "-i INDEX --classes-only --all-strands --batch manifest.tsv";
+    success(files.quant("batch", batch));
+    for out in ["only", "batch/x"] {
+        let written = fs::read_dir(files.path(out)).unwrap();
+        let written: Vec<_> = written.map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(written, ["classes.kec"]);
+        let from = format!("-i INDEX --from-classes {out}/classes.kec");
+        success(files.quant("later", &from));
+        same(&files.path("both"), &files.path("later"), 0);
+    }
+    failure(
+        files.quant("none", "-i INDEX --classes-only -b 2 a_1.fq a_2.fq"),
+        "cannot be used with",
+    );
+    failure(
+        files.quant("none", "-i INDEX --all-strands a_1.fq a_2.fq"),
+        "required arguments were not provided",
+    );
+}
+
+#[test]
 fn all_strands_can_be_chosen_later() {
     let files = Fixture::new();
     let [reads, _] = files.reads("a", 90);

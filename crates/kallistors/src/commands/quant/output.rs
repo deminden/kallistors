@@ -52,10 +52,20 @@ impl QuantRun<'_> {
         // Class files refer to the names of the transcripts.
         let mut load_names = Some(load_names);
         let mut names = None;
-        if args.save_classes {
+        if args.save_classes || args.classes_only {
             let loaded = load_names.take().expect("names are loaded once")()?;
             self.save_classes(&mapped, &loaded, reference, out_dir)?;
             names = Some(loaded);
+        }
+        if args.classes_only {
+            self.mark_phase("output_end");
+            println!(
+                "{}, time: {:.2?}",
+                summary(&mapped.counts),
+                mapped.start.elapsed()
+            );
+            self.print_timings();
+            return Ok(());
         }
         let MappedSample {
             counts: ec_counts,
@@ -78,6 +88,7 @@ impl QuantRun<'_> {
                 fragment_length_sd
             );
         }
+        let summary = summary(&ec_counts);
         let unique = kallistors::pseudoalign::unique_pseudoaligned_reads(&ec_counts);
         let kallistors::pseudoalign::EcCounts {
             ec_list,
@@ -88,7 +99,6 @@ impl QuantRun<'_> {
             fragment_length_stats: _,
             fragment_length_hist,
         } = ec_counts;
-        let ec_class_count = ec_list.len();
         let ec_input = kallistors::quant::EcCountsInput {
             ec_list: kallistors::ec::EcList { classes: ec_list },
             counts,
@@ -299,16 +309,19 @@ impl QuantRun<'_> {
         drop(output_timing);
         self.mark_phase("output_end");
 
-        println!(
-            "processed: {}, aligned: {}, ecs: {}, time: {:.2?}",
-            reads_processed,
-            reads_aligned,
-            ec_class_count,
-            start.elapsed()
-        );
+        println!("{summary}, time: {:.2?}", start.elapsed());
         self.print_timings();
         Ok(())
     }
+}
+
+fn summary(counts: &EcCounts) -> String {
+    format!(
+        "processed: {}, aligned: {}, ecs: {}",
+        counts.reads_processed,
+        counts.reads_aligned,
+        counts.ec_list.len()
+    )
 }
 
 fn percent(numer: u64, denom: u64) -> f64 {
