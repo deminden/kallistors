@@ -24,6 +24,9 @@ const WAITING: usize = 1 << 26;
 /// Numbers of lists by their hash.
 type Known = HashMap<u128, u32, BuildHasherDefault<Folded>>;
 
+/// A list that has no number yet in the new file.
+const UNKNOWN: u32 = u32::MAX;
+
 /// What a new file keeps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Keep {
@@ -51,6 +54,9 @@ pub struct Merger<'a> {
     samples: Vec<(SampleInfo, Numbered)>,
     counts: usize,
     names: HashSet<String>,
+    /// The dictionary of the file that was added last, and the numbers here of
+    /// its lists, as far as they are known: most files share it.
+    shared: (Option<(u32, u64)>, Vec<u32>),
 }
 
 impl<'a> Merger<'a> {
@@ -98,6 +104,7 @@ impl<'a> Merger<'a> {
             members: 0,
             samples: Vec::new(),
             counts: 0,
+            shared: Default::default(),
         }
     }
 
@@ -114,9 +121,12 @@ impl<'a> Merger<'a> {
             let own = counts.classes.par_iter().map(|class| (hash(class), 0));
             let own: Known = own.collect::<Vec<_>>().into_iter().collect();
             let known = Mutex::new(Known::default());
-            dictionary.each_block(|first, lists| {
-                insert(&known, first, lists, |hash| own.contains_key(&hash));
-            })?;
+            dictionary.each_block(
+                |_| true,
+                |first, lists| {
+                    insert(&known, first, lists, |hash| own.contains_key(&hash));
+                },
+            )?;
             merger.known = known.into_inner().expect("known classes");
         }
         merger.add(info, counts)?;
@@ -126,7 +136,10 @@ impl<'a> Merger<'a> {
     fn know_all(&mut self) -> Result<()> {
         let known = Mutex::new(Known::default());
         for file in self.dictionary.into_iter().chain([&self.file]) {
-            file.each_block(|first, lists| insert(&known, first, lists, |_| true))?;
+            file.each_block(
+                |_| true,
+                |first, lists| insert(&known, first, lists, |_| true),
+            )?;
         }
         self.known = known.into_inner().expect("known classes");
         Ok(())
@@ -210,41 +223,60 @@ impl<'a> Merger<'a> {
             sample.1.ids.iter().for_each(|&id| used[id as usize] = true);
             wait.push(sample);
         }
-        // Number the lists that these samples use.
-        let found = Mutex::new(Vec::new());
-        for file in dictionary.into_iter().chain([other]) {
-            file.each_block(|first, lists| {
-                let ids = (first..)
-                    .zip(lists.iter())
-                    .filter(|(id, _)| used[*id as usize]);
-                let new: Vec<_> = ids
-                    .map(|(id, list)| {
-                        let hash = hash(list);
-                        let unknown = !self.known.contains_key(&hash);
-                        (id, hash, unknown.then(|| Box::<[u32]>::from(list)))
-                    })
-                    .collect();
-                found.lock().expect("lists").push(new);
-            })?;
+        if self.shared.0 != other.dictionary() {
+            let same = self.file.dictionary() == other.dictionary();
+            let lists = 0..other.dictionary().map_or(0, |(count, _)| count);
+            let numbers = lists.map(|id| if same { id } else { UNKNOWN });
+            self.shared = (other.dictionary(), numbers.collect());
         }
-        let mut found = found.into_inner().expect("lists");
-        found.sort_unstable_by_key(|block| block.first().map(|&(id, ..)| id));
-        let mut numbers = vec![0; other.classes() as usize];
-        for (id, hash, list) in found.into_iter().flatten() {
-            numbers[id as usize] = match list {
-                Some(list) => self.number(hash, &list)?,
-                None => self.number(hash, &[])?,
-            };
+        if let Some(dictionary) = dictionary {
+            let mut numbers = std::mem::take(&mut self.shared.1);
+            self.translate(dictionary, &used, &mut numbers)?;
+            self.shared.1 = numbers;
         }
+        let shared = self.shared.1.len();
+        let mut own = vec![UNKNOWN; used.len()];
+        self.translate(other, &used, &mut own)?;
         for (info, mut sample) in wait {
-            sample
-                .ids
-                .iter_mut()
-                .for_each(|id| *id = numbers[*id as usize]);
+            sample.ids.iter_mut().for_each(|id| {
+                let at = *id as usize;
+                *id = if at < shared {
+                    self.shared.1[at]
+                } else {
+                    own[at]
+                };
+            });
             // Writing gives waiting lists other numbers.
             self.queue(info, sample)?;
         }
         self.write_if_many()
+    }
+
+    /// Find the unknown numbers of the lists in use, by their number in `file`.
+    fn translate(&mut self, file: &ClassFile, used: &[bool], numbers: &mut [u32]) -> Result<()> {
+        let wanted = |id: usize| used[id] && numbers[id] == UNKNOWN;
+        let found = Mutex::new(Vec::new());
+        file.each_block(
+            |mut ids| ids.any(wanted),
+            |first, lists| {
+                let lists = (first as usize..).zip(lists.iter());
+                let new: Vec<_> = lists
+                    .filter(|&(id, _)| wanted(id))
+                    .map(|(id, list)| {
+                        let hash = hash(list);
+                        let new = !self.known.contains_key(&hash);
+                        (id, hash, new.then(|| Box::<[u32]>::from(list)))
+                    })
+                    .collect();
+                found.lock().expect("lists").push(new);
+            },
+        )?;
+        let mut found = found.into_inner().expect("lists");
+        found.sort_unstable_by_key(|block| block.first().map(|&(id, ..)| id));
+        for (id, hash, list) in found.into_iter().flatten() {
+            numbers[id] = self.number(hash, list.as_deref().unwrap_or_default())?;
+        }
+        Ok(())
     }
 
     /// The number of a list, which is kept if it is new.
@@ -254,7 +286,7 @@ impl<'a> Merger<'a> {
         match self.known.entry(hash) {
             Entry::Occupied(known) => Ok(*known.get()),
             Entry::Vacant(place) => {
-                let next = next.filter(|&next| next < u32::MAX);
+                let next = next.filter(|&next| next < UNKNOWN);
                 let next = next
                     .ok_or_else(|| Error::InvalidFormat("too many classes for one file".into()))?;
                 self.lists.push(list.into());
@@ -314,8 +346,8 @@ impl<'a> Merger<'a> {
             let alike: Vec<&[u32]> = alike.iter().map(|&at| &*lists[at as usize]).collect();
             self.file.add_lists(&alike)?;
         }
-        for number in self.known.values_mut() {
-            if *number >= first {
+        for number in self.known.values_mut().chain(&mut self.shared.1) {
+            if *number >= first && *number != UNKNOWN {
                 *number = numbers[(*number - first) as usize];
             }
         }

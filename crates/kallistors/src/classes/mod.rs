@@ -11,6 +11,7 @@
 //! format.
 
 mod bytes;
+mod directory;
 mod file;
 mod lists;
 mod merge;

@@ -5,12 +5,13 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use kallistors::classes::{
     ClassCounts, ClassFile, Fragments, Merger, Reference, SampleInfo, StrandCounts,
 };
 use kallistors::pseudoalign::{EcCounts, FragmentLengthStats, OrientationCounts, StrandSpecific};
 
+use super::super::classes::{Found, find_samples};
 use super::{MappedSample, QuantReference, QuantRun, format_start_time};
 
 /// Name of a sample's class file among its results.
@@ -135,75 +136,58 @@ impl QuantRun<'_> {
         let args = self.args;
         let dictionary = args.class_dictionary.as_deref();
         let dictionary = dictionary.map(ClassFile::open).transpose()?;
-        let files: Vec<ClassFile> = super::super::classes::open_all(&args.from_classes)?;
+        let files = find_samples(&args.from_classes, &args.samples)?;
         let index = args
             .index
             .as_deref()
             .map(Reference::from_index)
             .transpose()?;
-        let wanted = |name: &str| args.samples.is_empty() || args.samples.iter().any(|s| s == name);
-        let mut samples: Vec<(&ClassFile, &str)> = Vec::new();
-        for file in &files {
-            samples.extend(
-                file.sample_names()
-                    .filter(|name| wanted(name))
-                    .map(|n| (file, n)),
-            );
-        }
-        let mut names: Vec<&str> = samples.iter().map(|(_, name)| *name).collect();
-        names.sort_unstable();
-        if let Some(pair) = names.windows(2).find(|pair| pair[0] == pair[1]) {
-            bail!(
-                "two samples have the name {:?}; use --samples or merge the files",
-                pair[0]
-            );
-        }
-        let missing = args
-            .samples
-            .iter()
-            .find(|s| names.binary_search(&s.as_str()).is_err());
-        if let Some(name) = missing {
-            bail!("no file has a sample {name:?}");
-        }
-        if samples.is_empty() {
-            bail!("the class files have no samples");
-        }
         // One sample alone is written as if it came from its reads.
-        let alone = samples.len() == 1 && args.samples.is_empty();
+        let alone =
+            args.samples.is_empty() && files.iter().map(|f| f.samples.len()).sum::<usize>() == 1;
         let pool = self.pool()?;
-        let mut transcripts: Option<(&Path, Reference)> = None;
-        for (file, name) in samples {
-            kallistors::timing::reset();
-            // Files of one study share their transcripts.
-            if transcripts
-                .as_ref()
-                .is_none_or(|(path, _)| *path != file.path())
-            {
-                let reference = transcripts_of(file, dictionary.as_ref(), index.as_ref())?;
-                transcripts = Some((file.path(), reference));
-            }
-            let (_, transcripts) = transcripts.as_ref().expect("transcripts of the file");
-            let mapped = pool
-                .install(|| self.read_sample(file, name, dictionary.as_ref()))
-                .with_context(|| {
-                    format!("class file {}, sample {name:?}", file.path().display())
-                })?;
+        // Files with a dictionary or without names all have the same transcripts.
+        let mut common: Option<Reference> = index;
+        if common.is_none()
+            && let Some(dictionary) = &dictionary
+        {
+            common = dictionary.reference()?;
+        }
+        for Found { path, samples } in &files {
+            let file = ClassFile::open(path)?;
+            let own;
+            let transcripts = match &common {
+                Some(common) => {
+                    file.check_reference(common)?;
+                    common
+                }
+                None => {
+                    own = transcripts_of(&file)?;
+                    &own
+                }
+            };
             let reference = QuantReference {
                 lengths: &transcripts.lengths,
                 sequences: None,
                 index_version: transcripts.index_version,
                 k: transcripts.k as usize,
             };
-            let out_dir = if alone {
-                args.out_dir.clone()
-            } else {
-                super::batch::check_id(name)?;
-                eprintln!("[quant] sample {name}");
-                args.out_dir.join(name)
-            };
-            self.quantify_and_write(mapped, &out_dir, &reference, || {
-                Ok(Cow::Borrowed(transcripts.names.as_slice()))
-            })?;
+            for name in samples {
+                kallistors::timing::reset();
+                let mapped = pool
+                    .install(|| self.read_sample(&file, name, dictionary.as_ref()))
+                    .with_context(|| format!("class file {}, sample {name:?}", path.display()))?;
+                let out_dir = if alone {
+                    args.out_dir.clone()
+                } else {
+                    super::batch::check_id(name)?;
+                    eprintln!("[quant] sample {name}");
+                    args.out_dir.join(name)
+                };
+                self.quantify_and_write(mapped, &out_dir, &reference, || {
+                    Ok(Cow::Borrowed(transcripts.names.as_slice()))
+                })?;
+            }
         }
         Ok(())
     }
@@ -286,28 +270,14 @@ fn strand_name(strand: Option<StrandSpecific>) -> &'static str {
     }
 }
 
-/// Names and lengths, from the file itself, its dictionary or the index.
-fn transcripts_of(
-    file: &ClassFile,
-    dictionary: Option<&ClassFile>,
-    index: Option<&Reference>,
-) -> Result<Reference> {
-    if dictionary.is_none() && file.dictionary_classes().is_some() {
-        let path = file.path().display();
+/// Names and lengths from the file itself.
+fn transcripts_of(file: &ClassFile) -> Result<Reference> {
+    let path = file.path().display();
+    if file.dictionary_classes().is_some() {
         bail!("{path} needs a dictionary; give it with --class-dictionary");
     }
-    if let Some(index) = index {
-        file.check_reference(index)?;
-        return Ok(index.clone());
-    }
-    for source in [Some(file), dictionary].into_iter().flatten() {
-        if let Some(reference) = source.reference()? {
-            file.check_reference(&reference)?;
-            return Ok(reference);
-        }
-    }
-    Err(anyhow!(
-        "{} does not have the names of the transcripts; give the index with -i",
-        file.path().display()
-    ))
+    let reference = file.reference()?;
+    reference.with_context(|| {
+        format!("{path} does not have the names of the transcripts; give the index with -i")
+    })
 }

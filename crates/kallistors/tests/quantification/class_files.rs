@@ -277,6 +277,10 @@ fn any_number_of_samples_can_be_merged() {
         "two samples have the name",
     );
     failure(
+        files.run([&"classes", &"merge", &"-o", &"all.kec", &"all.kec"]),
+        "is also among the files to merge",
+    );
+    failure(
         files.quant("none", "--from-classes all.kec --samples other"),
         "no file has a sample",
     );

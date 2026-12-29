@@ -1,147 +1,22 @@
 //! The container: sections of lists and samples, and a directory of them.
-//!
-//! The directory is the last thing in a file, followed by a trailer that
-//! tells where it is. An addition leaves everything that is there as it is and
-//! writes a new directory after its sections. If it is interrupted, the file
-//! still has the previous directory, and is read as it was before.
+//! See `directory` for how additions are made.
 
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use rayon::prelude::*;
 
-use super::bytes::{Bytes, checksum, damaged, put, put_text};
+use super::bytes::{Bytes, checksum, damaged, put};
+use super::directory::{self, Directory, MAGIC, Section, Segment};
 use super::lists::{self, BLOCK, Lists};
 use super::reference::{Identity, Reference};
 use super::sample::{self, ClassCounts, Numbered, SampleInfo, StrandCounts};
 use crate::pseudoalign::StrandSpecific;
 use crate::{Error, Result};
-
-const MAGIC: [u8; 8] = *b"KALLCLS1";
-/// Offset, length and checksum of the directory, and the magic number.
-const TRAILER: usize = 32;
-
-/// A part of the file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Section {
-    offset: u64,
-    len: u64,
-    sum: u64,
-}
-
-impl Section {
-    fn write(&self, out: &mut Vec<u8>) {
-        put(out, self.offset);
-        put(out, self.len);
-        out.extend(self.sum.to_le_bytes());
-    }
-
-    fn read(bytes: &mut Bytes<'_>) -> Result<Self> {
-        Ok(Self {
-            offset: bytes.number()?,
-            len: bytes.number()?,
-            sum: u64::from_le_bytes(bytes.array()?),
-        })
-    }
-}
-
-/// Lists whose numbers follow each other.
-#[derive(Debug, Clone)]
-struct Segment {
-    /// Number of the first list.
-    first: u32,
-    count: u32,
-    blocks: Vec<Section>,
-}
-
-#[derive(Debug, Clone)]
-struct Directory {
-    identity: Identity,
-    /// Names and lengths of the transcripts, unless the index has to give them.
-    reference: Option<Section>,
-    /// Number of lists in the dictionary and a hash that identifies it.
-    dictionary: Option<(u32, u64)>,
-    segments: Vec<Segment>,
-    /// Lists in the dictionary and in this file.
-    classes: u32,
-    samples: Vec<(String, Section)>,
-}
-
-impl Directory {
-    fn write(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        self.identity.write(&mut out);
-        out.push(u8::from(self.reference.is_some()));
-        self.reference.iter().for_each(|s| s.write(&mut out));
-        out.push(u8::from(self.dictionary.is_some()));
-        if let Some((count, hash)) = self.dictionary {
-            put(&mut out, count.into());
-            out.extend(hash.to_le_bytes());
-        }
-        put(&mut out, self.segments.len() as u64);
-        for segment in &self.segments {
-            put(&mut out, segment.count.into());
-            segment.blocks.iter().for_each(|s| s.write(&mut out));
-        }
-        put(&mut out, self.samples.len() as u64);
-        for (name, section) in &self.samples {
-            put_text(&mut out, name);
-            section.write(&mut out);
-        }
-        out
-    }
-
-    fn read(bytes: &[u8]) -> Result<Self> {
-        let mut bytes = Bytes(bytes);
-        let identity = Identity::read(&mut bytes)?;
-        let present = |bytes: &mut Bytes<'_>| match bytes.array()? {
-            [0] => Ok(false),
-            [1] => Ok(true),
-            _ => Err(damaged("directory")),
-        };
-        let small = |value: u64| u32::try_from(value).map_err(|_| damaged("directory"));
-        let reference = if present(&mut bytes)? {
-            Some(Section::read(&mut bytes)?)
-        } else {
-            None
-        };
-        let dictionary = if present(&mut bytes)? {
-            Some((small(bytes.number()?)?, u64::from_le_bytes(bytes.array()?)))
-        } else {
-            None
-        };
-        let mut classes = dictionary.map_or(0, |(count, _)| count);
-        let mut segments = Vec::new();
-        for _ in 0..bytes.count()? {
-            let count = small(bytes.number()?)?;
-            let blocks = (0..count.div_ceil(BLOCK as u32))
-                .map(|_| Section::read(&mut bytes))
-                .collect::<Result<_>>()?;
-            segments.push(Segment {
-                first: classes,
-                count,
-                blocks,
-            });
-            classes = classes
-                .checked_add(count)
-                .ok_or_else(|| damaged("directory"))?;
-        }
-        let samples = (0..bytes.count()?)
-            .map(|_| Ok((bytes.text()?, Section::read(&mut bytes)?)))
-            .collect::<Result<_>>()?;
-        Ok(Self {
-            identity,
-            reference,
-            dictionary,
-            segments,
-            classes,
-            samples,
-        })
-    }
-}
 
 /// A file of classes and samples. It is read as asked for: opening it reads
 /// its directory only.
@@ -224,26 +99,12 @@ impl ClassFile {
             other => other,
         };
         let mut magic = [0; MAGIC.len()];
-        let len = file.seek(SeekFrom::End(0))?;
-        file.rewind()?;
         if file.read_exact(&mut magic).is_err() || magic != MAGIC {
             return Err(about(Error::InvalidFormat(
                 "not a class file of this version".into(),
             )));
         }
-        let mut end = len;
-        let directory = loop {
-            match read_directory(&mut file, end)? {
-                Some(directory) => break directory,
-                // An addition was interrupted: look for the previous trailer.
-                None => {
-                    end = previous_trailer(&mut file, end)?.ok_or_else(|| {
-                        about(damaged("it has no directory, writing it was interrupted"))
-                    })?;
-                }
-            }
-        };
-        let directory = Directory::read(&directory).map_err(about)?;
+        let (directory, end) = directory::find(&mut file).map_err(about)?;
         let places = directory.samples.iter().enumerate();
         Ok(Self {
             path: path.to_path_buf(),
@@ -276,6 +137,11 @@ impl ClassFile {
     /// Number of lists in the dictionary that this file needs, if any.
     pub fn dictionary_classes(&self) -> Option<usize> {
         self.directory.dictionary.map(|(count, _)| count as usize)
+    }
+
+    /// What identifies the dictionary that this file needs, if any.
+    pub(super) fn dictionary(&self) -> Option<(u32, u64)> {
+        self.directory.dictionary
     }
 
     pub fn transcripts(&self) -> usize {
@@ -418,10 +284,17 @@ impl ClassFile {
         Ok(parts.into_iter().flatten().collect())
     }
 
-    /// Call `visit` with every block of lists in this file and the number of
-    /// its first list, in any order and from all threads of the pool.
-    pub(super) fn each_block(&self, visit: impl Fn(u32, &Lists) + Sync) -> Result<()> {
-        self.blocks()
+    /// Call `visit` with blocks of lists in this file and the number of their
+    /// first list, in any order and from all threads of the pool. Blocks for
+    /// whose numbers `wanted` is false are not read.
+    pub(super) fn each_block(
+        &self,
+        wanted: impl Fn(Range<usize>) -> bool,
+        visit: impl Fn(u32, &Lists) + Sync,
+    ) -> Result<()> {
+        let mut blocks = self.blocks();
+        blocks.retain(|block| wanted(block.first as usize..(block.first + block.count) as usize));
+        blocks
             .into_par_iter()
             .try_for_each_init(lists::Reader::default, |reader, block| {
                 self.read_block(&block, reader)?;
@@ -531,14 +404,9 @@ impl ClassFile {
     pub(super) fn finish(&mut self) -> Result<()> {
         let directory = self.directory.write();
         let section = self.add(&directory)?;
-        let mut trailer = Vec::with_capacity(TRAILER);
-        for word in [section.offset, section.len, section.sum] {
-            trailer.extend(word.to_le_bytes());
-        }
-        trailer.extend(MAGIC);
         // The sections have to be there before anything refers to them.
         self.file().sync_data()?;
-        self.add(&trailer)?;
+        self.add(&directory::trailer(&section))?;
         let end = self.end;
         self.file().set_len(end)?;
         self.file().sync_data()?;
@@ -562,47 +430,4 @@ fn lock(path: &Path, file: &File) -> Result<()> {
         // Some shared file systems have no locks.
         _ => Ok(()),
     }
-}
-
-/// The directory whose trailer ends at `end`, if there is one.
-fn read_directory(file: &mut File, end: u64) -> Result<Option<Vec<u8>>> {
-    let Some(start) = end.checked_sub(TRAILER as u64) else {
-        return Ok(None);
-    };
-    let mut trailer = [0; TRAILER];
-    file.seek(SeekFrom::Start(start))?;
-    file.read_exact(&mut trailer)?;
-    let words = trailer.as_chunks::<8>().0;
-    let [offset, len, sum] = [0, 1, 2].map(|at| u64::from_le_bytes(words[at]));
-    if words[3] != MAGIC || offset.checked_add(len) != Some(start) {
-        return Ok(None);
-    }
-    let mut directory = vec![0; len as usize];
-    file.seek(SeekFrom::Start(offset))?;
-    file.read_exact(&mut directory)?;
-    Ok((checksum(&directory) == sum).then_some(directory))
-}
-
-/// The last place before `end` where a trailer could end.
-fn previous_trailer(file: &mut File, end: u64) -> Result<Option<u64>> {
-    const STEP: u64 = 1 << 20;
-    // A magic number that ends at `end` was looked at already.
-    let mut to = end.saturating_sub(1);
-    let mut bytes = Vec::new();
-    while to > MAGIC.len() as u64 {
-        let from = to.saturating_sub(STEP);
-        bytes.resize((to - from) as usize, 0);
-        file.seek(SeekFrom::Start(from))?;
-        file.read_exact(&mut bytes)?;
-        if let Some(at) = memchr::memmem::rfind(&bytes, &MAGIC) {
-            let found = from + (at + MAGIC.len()) as u64;
-            return Ok((found >= TRAILER as u64).then_some(found));
-        }
-        if from == 0 {
-            break;
-        }
-        // It can lie across two steps.
-        to = from + MAGIC.len() as u64 - 1;
-    }
-    Ok(None)
 }

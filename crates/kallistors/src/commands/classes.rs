@@ -1,5 +1,6 @@
 //! `kallistors classes`: files of class counts.
 
+use std::collections::HashSet;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
@@ -89,11 +90,40 @@ pub fn run(command: Command) -> Result<()> {
     }
 }
 
-/// Open files, directories and lists of files, in this order.
-pub(crate) fn open_all(inputs: &[PathBuf]) -> Result<Vec<ClassFile>> {
-    let paths = find(inputs)?;
-    let files = paths.iter().map(|path| Ok(ClassFile::open(path)?));
-    files.collect()
+/// Samples of one class file.
+pub(crate) struct Found {
+    pub(crate) path: PathBuf,
+    pub(crate) samples: Vec<String>,
+}
+
+/// The samples with the given names, or all of them, in files, directories
+/// and lists of files. Files are not left open: there can be more than a
+/// process may have.
+pub(crate) fn find_samples(inputs: &[PathBuf], names: &[String]) -> Result<Vec<Found>> {
+    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    for path in find(inputs)? {
+        let file = ClassFile::open(&path)?;
+        let samples = file.sample_names();
+        let samples = samples.filter(|name| names.is_empty() || names.iter().any(|n| n == name));
+        let samples: Vec<String> = samples.map(str::to_owned).collect();
+        if let Some(name) = samples.iter().find(|name| !seen.insert((*name).clone())) {
+            bail!(
+                "two samples have the name {name:?}, one in {}",
+                path.display()
+            );
+        }
+        if !samples.is_empty() {
+            found.push(Found { path, samples });
+        }
+    }
+    if let Some(name) = names.iter().find(|name| !seen.contains(*name)) {
+        bail!("no file has a sample {name:?}");
+    }
+    if found.is_empty() {
+        bail!("the class files have no samples");
+    }
+    Ok(found)
 }
 
 fn find(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
@@ -142,7 +172,7 @@ fn pool(threads: usize) -> Result<rayon::ThreadPool> {
 fn reference(
     index: Option<&Path>,
     dictionary: Option<&ClassFile>,
-    paths: &[PathBuf],
+    files: &[Found],
 ) -> Result<Reference> {
     if let Some(index) = index {
         return Ok(Reference::from_index(index)?);
@@ -150,7 +180,7 @@ fn reference(
     if let Some(reference) = dictionary.map(ClassFile::reference).transpose()?.flatten() {
         return Ok(reference);
     }
-    let first = paths.first().context("no class files")?;
+    let first = &files.first().context("no class files")?.path;
     ClassFile::open(first)?.reference()?.with_context(|| {
         format!(
             "{} does not have the names of the transcripts; give the index with -i",
@@ -161,10 +191,16 @@ fn reference(
 
 fn merge(args: MergeArgs) -> Result<()> {
     let start = std::time::Instant::now();
-    let mut paths = find(&args.inputs)?;
-    // The output can be in a directory that is searched.
-    let output = std::fs::canonicalize(&args.output).ok();
-    paths.retain(|path| output.is_none() || std::fs::canonicalize(path).ok() != output);
+    let files = find_samples(&args.inputs, &args.samples)?;
+    if let Ok(output) = std::fs::canonicalize(&args.output) {
+        let same = |file: &Found| std::fs::canonicalize(&file.path).is_ok_and(|p| p == output);
+        if files.iter().any(same) {
+            bail!(
+                "{} is also among the files to merge; add to it with --append and the other files, or choose another name",
+                args.output.display()
+            );
+        }
+    }
     let dictionary = args.class_dictionary.as_deref();
     let dictionary = dictionary.map(ClassFile::open).transpose()?;
     let kept = dictionary.as_ref().filter(|_| args.keep_dictionary);
@@ -172,27 +208,17 @@ fn merge(args: MergeArgs) -> Result<()> {
         let mut merger = if args.append {
             Merger::append(&args.output, dictionary.as_ref())?
         } else {
-            let reference = reference(args.index.as_deref(), dictionary.as_ref(), &paths)?;
+            let reference = reference(args.index.as_deref(), dictionary.as_ref(), &files)?;
             Merger::create(&args.output, &reference, kept, Keep::Samples)?
         };
-        let mut found = 0;
-        for path in &paths {
-            // Opened one at a time: there can be more than a process may open.
-            let file = ClassFile::open(path)?;
-            let wanted: Vec<String> = file
-                .sample_names()
-                .filter(|name| args.samples.is_empty() || args.samples.iter().any(|s| s == name))
-                .map(str::to_owned)
-                .collect();
-            found += wanted.len();
-            if !wanted.is_empty() {
-                merger
-                    .add_file(&file, dictionary.as_ref(), Some(&wanted))
-                    .with_context(|| path.display().to_string())?;
-            }
-        }
-        if !args.samples.is_empty() && found != args.samples.len() {
-            bail!("found {found} of {} samples", args.samples.len());
+        for file in &files {
+            merger
+                .add_file(
+                    &ClassFile::open(&file.path)?,
+                    dictionary.as_ref(),
+                    Some(&file.samples),
+                )
+                .with_context(|| file.path.display().to_string())?;
         }
         Ok(merger.finish()?)
     })?;
@@ -208,13 +234,13 @@ fn merge(args: MergeArgs) -> Result<()> {
 
 fn dictionary(args: DictionaryArgs) -> Result<()> {
     let start = std::time::Instant::now();
-    let paths = find(&args.inputs)?;
+    let files = find_samples(&args.inputs, &[])?;
     let made = pool(args.threads)?.install(|| -> Result<ClassFile> {
-        let reference = reference(args.index.as_deref(), None, &paths)?;
+        let reference = reference(args.index.as_deref(), None, &files)?;
         let mut merger = Merger::create(&args.output, &reference, None, Keep::Lists)?;
-        for path in &paths {
+        for Found { path, samples } in &files {
             merger
-                .add_file(&ClassFile::open(path)?, None, None)
+                .add_file(&ClassFile::open(path)?, None, Some(samples))
                 .with_context(|| path.display().to_string())?;
         }
         Ok(merger.finish()?)
