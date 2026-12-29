@@ -193,9 +193,13 @@ fn samples_are_added_to_a_file_and_taken_from_it() {
                 .add_file(&ClassFile::open(run).unwrap(), None, None)
                 .unwrap();
         }
-        // The file is as before until the end.
-        let before = ClassFile::open(&path).unwrap();
-        check(&before, None, 0..before.sample_names().len() as u64);
+        // The file is as before until the end. Windows does not let others
+        // read it meanwhile.
+        match ClassFile::open(&path) {
+            Ok(before) => check(&before, None, 0..before.sample_names().len() as u64),
+            Err(_) if cfg!(windows) => {}
+            Err(error) => panic!("{error}"),
+        }
         assert!(Merger::append(&path, None).is_err());
         merger.finish().unwrap();
     }

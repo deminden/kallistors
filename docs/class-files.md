@@ -122,7 +122,8 @@ If there is only one sample in all inputs and `--samples` is not given, its resu
 its reads. Otherwise each sample gets a directory with its name.
 
 Samples are read one at a time, and only the parts of the file that they need. To spread a merged file over several jobs, give each job other names with
-`--samples`. Any number of processes can read a file at the same time.
+`--samples`. Any number of processes can read a file at the same time, on Linux and macOS also while samples are added to it. On Windows, wait until the
+addition is done.
 
 ## Strands that are not known yet
 

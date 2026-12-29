@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -99,7 +99,18 @@ impl ClassFile {
             other => other,
         };
         let mut magic = [0; MAGIC.len()];
-        if file.read_exact(&mut magic).is_err() || magic != MAGIC {
+        let read = file.read_exact(&mut magic);
+        if let Err(error) = &read
+            && error.kind() != ErrorKind::UnexpectedEof
+        {
+            // On Windows, another process that adds to the file.
+            let path = path.display();
+            return Err(Error::Io(std::io::Error::new(
+                error.kind(),
+                format!("could not read {path}: {error}"),
+            )));
+        }
+        if read.is_err() || magic != MAGIC {
             return Err(about(Error::InvalidFormat(
                 "not a class file of this version".into(),
             )));
@@ -410,6 +421,8 @@ impl ClassFile {
         let end = self.end;
         self.file().set_len(end)?;
         self.file().sync_data()?;
+        // On Windows, nobody else can read a locked file.
+        let _ = self.file().unlock();
         Ok(())
     }
 }
