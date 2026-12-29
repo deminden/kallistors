@@ -252,11 +252,11 @@ fn run_kallisto(
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Numbers below the one asked for.
-    pub(super) fn random(seed: u64) -> impl FnMut(u32) -> u32 {
+    pub(crate) fn random(seed: u64) -> impl FnMut(u32) -> u32 {
         let mut state = seed;
         move |n| {
             state = state.wrapping_mul(6364136223846793005).wrapping_add(1);

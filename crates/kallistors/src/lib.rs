@@ -5,6 +5,7 @@
 //! those counts. Command-specific input and output policy lives in the binary.
 
 pub mod bias;
+pub mod classes;
 mod dna;
 pub mod ec;
 pub mod error;

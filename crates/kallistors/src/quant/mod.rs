@@ -7,6 +7,8 @@ mod models;
 mod work;
 
 pub use bootstrap::{bootstrap_quantify, bootstrap_quantify_threaded};
+#[cfg(test)]
+pub(crate) use grouped::tests::random as test_numbers;
 pub use grouped::{
     BootstrapOptions, BootstrapStart, bootstrap_counts_grouped, em_quantify_grouped,
 };
