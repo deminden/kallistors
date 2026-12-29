@@ -502,7 +502,9 @@ pub(crate) fn paired_pipeline(
     options: PseudoalignOptions,
     threads: usize,
 ) -> Result<EcCounts> {
-    if threads > 1 {
+    let sampling = options.fragment_length_threads.unwrap_or(threads);
+    if threads > 1 || (sampling > 1 && options.fragment_length_samples != 0) {
+        let threads = threads.max(1);
         return paired_workers(index, next, strand, options, threads, false)
             .map(|(counts, _)| counts);
     }
@@ -560,7 +562,7 @@ fn paired_workers<'index>(
             worker.tallies.as_mut(),
         )
     };
-    let sampler = OrderedSampler::new(samples, threads);
+    let sampler = OrderedSampler::new(samples, options.fragment_length_threads.unwrap_or(threads));
     let sampler = &sampler;
     map_on_workers(
         index,

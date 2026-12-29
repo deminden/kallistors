@@ -94,6 +94,9 @@ enum Commands {
     Pseudoalign(commands::pseudoalign::Args),
     #[command(about = "Quantify transcript abundance from paired-end or single-end reads")]
     Quant(commands::quant::QuantArgs),
+    /// Merge, inspect and export files of class counts, and make dictionaries
+    #[command(subcommand)]
+    Classes(commands::classes::Command),
     #[command(about = "Generate BUS files for single-cell data")]
     Bus(commands::bus::BusArgs),
     #[command(hide = true, about = "map transcript ids to names from index")]
@@ -198,6 +201,7 @@ fn main() -> Result<()> {
         }
         Commands::Pseudoalign(args) => commands::pseudoalign::run(args),
         Commands::Quant(args) => commands::quant::run(args),
+        Commands::Classes(command) => commands::classes::run(command),
         Commands::Bus(args) => commands::bus::run(args),
         Commands::TranscriptLookup {
             index,

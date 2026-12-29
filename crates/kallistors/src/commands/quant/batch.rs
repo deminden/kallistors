@@ -66,6 +66,15 @@ pub(super) fn read_manifest(path: &Path, single: bool) -> Result<Vec<BatchSample
     Ok(samples)
 }
 
+/// Check a sample's name before it becomes that of a directory.
+pub(super) fn check_id(id: &str) -> Result<()> {
+    ensure!(
+        valid_id(id),
+        "sample name {id:?} cannot be that of a directory"
+    );
+    Ok(())
+}
+
 fn valid_id(id: &str) -> bool {
     if !id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
         || !id

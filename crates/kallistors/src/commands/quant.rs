@@ -1,78 +1,21 @@
+mod args;
 mod batch;
 mod estimate;
+mod output;
+mod stored;
 
 use anyhow::{Context, Result, anyhow};
+pub use args::QuantArgs;
+use kallistors::classes::StrandCounts;
 use kallistors::pseudoalign::{
     BifrostIndex, EcCounts, FragmentFilter, MatchCacheAllocation, PseudoalignOptions, Strand,
+    StrandSpecific,
 };
 use std::borrow::Cow;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Instant;
 
-#[derive(Debug, clap::Args)]
-#[group(skip)]
-pub struct QuantArgs {
-    #[arg(short = 'i', long)]
-    index: PathBuf,
-    #[arg(short = 'o', long = "output-dir", alias = "out")]
-    out_dir: PathBuf,
-    #[arg(short = 't', long, default_value_t = 1)]
-    threads: usize,
-    /// Aggregate match-cache budget across workers; auto scales with threads.
-    #[arg(long, default_value = "auto", value_name = "SIZE")]
-    pub(crate) match_cache_size: kallistors::pseudoalign::MatchCacheSize,
-    /// Map and quantify exactly as versions before 0.8. The default engine is
-    /// faster; its estimated counts can differ in the last digits.
-    #[arg(long)]
-    classic: bool,
-    #[arg(long)]
-    timings: bool,
-    #[arg(long)]
-    single: bool,
-    #[arg(short = 'l', long = "fragment-length")]
-    fragment_length: Option<f64>,
-    /// Qualifying paired fragments used to estimate length; 0 uses all.
-    #[arg(long, default_value_t = 10_000)]
-    fragment_length_samples: usize,
-    #[arg(short = 's', long = "fragment-length-sd")]
-    fragment_length_sd: Option<f64>,
-    #[arg(long)]
-    single_overhang: bool,
-    #[arg(long)]
-    fr_stranded: bool,
-    #[arg(long)]
-    rf_stranded: bool,
-    #[arg(long)]
-    bias: bool,
-    #[arg(long)]
-    transcripts: Option<PathBuf>,
-    #[arg(short = 'b', long = "bootstrap-samples", default_value_t = 0)]
-    bootstrap_samples: usize,
-    #[arg(long, default_value_t = 42)]
-    seed: u64,
-    #[arg(long)]
-    plaintext: bool,
-    #[command(flatten)]
-    mapping: super::MappingArgs,
-    #[arg(
-        long,
-        hide = true,
-        help = "Unsupported by quant; use bus for BAM output"
-    )]
-    pseudobam: bool,
-    #[arg(
-        long,
-        hide = true,
-        help = "Unsupported by quant; use bus for BAM output"
-    )]
-    genomebam: bool,
-    /// Quantify samples from a TSV manifest using one prepared index.
-    #[arg(long, conflicts_with = "reads", value_name = "MANIFEST")]
-    batch: Option<PathBuf>,
-    #[arg(required_unless_present = "batch", num_args = 1..=2)]
-    reads: Vec<PathBuf>,
-}
+type Reads = kallistors::io::FastqReader<kallistors::io::FastqInput>;
 
 enum Inputs<'a> {
     Sample(&'a Path, Option<&'a Path>),
@@ -92,8 +35,23 @@ struct QuantRun<'a> {
     call: String,
 }
 
+/// How fragment lengths of read pairs were sampled.
+#[derive(Clone, Copy)]
+struct Sampling {
+    samples: usize,
+    threads: usize,
+}
+
 struct MappedSample {
+    name: String,
     counts: EcCounts,
+    /// The strand filter of `counts`.
+    strand: Option<StrandSpecific>,
+    /// Counts of the same classes for all filters, if they are kept.
+    strands: Option<StrandCounts>,
+    /// Mean and standard deviation for single reads.
+    given_fragments: Option<(f64, f64)>,
+    sampling: Option<Sampling>,
     start_time: String,
     start: Instant,
 }
@@ -124,13 +82,6 @@ pub fn run(args: QuantArgs) -> Result<()> {
     kallistors::timing::set_enabled(timings);
     kallistors::timing::reset();
 
-    let start_time = format_start_time();
-    let inputs = if let Some(manifest) = &args.batch {
-        Inputs::Batch(batch::read_manifest(manifest, args.single)?)
-    } else {
-        let (first, second) = resolve_reads(&args)?;
-        Inputs::Sample(first, second)
-    };
     let single = args.single;
     let fragment_length = if single {
         args.fragment_length
@@ -176,6 +127,7 @@ pub fn run(args: QuantArgs) -> Result<()> {
         strand_specific,
         bias: args.bias,
         fragment_length_samples: args.fragment_length_samples,
+        fragment_length_threads: args.fragment_length_threads.map(|n| n as usize),
         match_cache_size,
         reuse_repeated_reads: !classic,
         investigation: super::investigation_options_from_env(),
@@ -183,14 +135,6 @@ pub fn run(args: QuantArgs) -> Result<()> {
     };
 
     let cache_allocation = match_cache_size.allocation(args.threads)?;
-    eprintln!(
-        "[quant] match cache: {} ({} bytes per worker; {} bytes total across {} workers)",
-        args.match_cache_size,
-        cache_allocation.bytes_per_worker(),
-        cache_allocation.total_bytes(),
-        cache_allocation.workers()
-    );
-
     let run = QuantRun {
         args: &args,
         classic,
@@ -202,26 +146,50 @@ pub fn run(args: QuantArgs) -> Result<()> {
         timings,
         call: std::env::args().collect::<Vec<_>>().join(" "),
     };
+    if !args.from_classes.is_empty() {
+        return run.run_stored();
+    }
+    let start_time = format_start_time();
+    let inputs = if let Some(manifest) = &args.batch {
+        Inputs::Batch(batch::read_manifest(manifest, args.single)?)
+    } else {
+        let (first, second) = resolve_reads(&args)?;
+        Inputs::Sample(first, second)
+    };
+    eprintln!(
+        "[quant] match cache: {} ({} bytes per worker; {} bytes total across {} workers)",
+        args.match_cache_size,
+        cache_allocation.bytes_per_worker(),
+        cache_allocation.total_bytes(),
+        cache_allocation.workers()
+    );
+
     run.mark_phase("index_begin");
+    // Strands of the index are only loaded with a filter.
+    let load_options = PseudoalignOptions {
+        strand_specific: strand_specific.or(args.all_strands.then_some(StrandSpecific::FR)),
+        ..options
+    };
+    let index_path = args.index.as_deref().context("quant needs an index")?;
     let mut index = super::build_quant_index(
-        &args.index,
+        index_path,
         load_positional_info,
         args.threads,
-        options,
+        load_options,
         !classic,
         filter.map(|filter| filter.fragment_length),
     )
     .map_err(|err| anyhow!("pseudoalign failed: {err}"))?;
     if !classic {
-        super::suggest_tables("quant", &args.index, &index);
+        super::suggest_tables("quant", index_path, &index);
     }
-    index.prepare_read_mapping(options, args.threads.max(1));
+    index.prepare_read_mapping(load_options, args.threads.max(1));
     run.mark_phase("index_end");
 
     match inputs {
         Inputs::Batch(samples) => run.run_batch(index, samples),
         Inputs::Sample(first, second) => {
-            let mapped = run.map_sample(&index, first, second, start_time)?;
+            let mapped = run.map_sample(&index, run.sample_name(), first, second, start_time)?;
             // Release the graph before allocating transcript sequences and EM/output arrays.
             let names = index.take_transcript_names();
             let lengths = std::mem::take(&mut index.transcript_lengths);
@@ -271,6 +239,7 @@ impl QuantRun<'_> {
             let result = self
                 .map_sample(
                     &index,
+                    sample.id.clone(),
                     &sample.reads1,
                     sample.reads2.as_deref(),
                     format_start_time(),
@@ -324,33 +293,80 @@ impl QuantRun<'_> {
     fn map_sample(
         &self,
         index: &BifrostIndex,
+        name: String,
         reads1: &Path,
         reads2: Option<&Path>,
         start_time: String,
     ) -> Result<MappedSample> {
-        let threads = self.args.threads.max(1);
+        let args = self.args;
+        let start = Instant::now();
+        self.mark_phase("reads_begin");
+        let (counts, strands) = if args.all_strands {
+            let (counts, strands) = self.map_all_strands(index, reads1, reads2)?;
+            (counts, Some(strands))
+        } else {
+            (self.map_reads(index, reads1, reads2, self.options)?, None)
+        };
+        self.mark_phase("reads_end");
+        let single = reads2.is_none();
+        Ok(MappedSample {
+            name,
+            counts,
+            strand: self.options.strand_specific,
+            strands,
+            given_fragments: single.then_some((self.fragment_length, self.fragment_length_sd)),
+            sampling: (!single).then(|| Sampling {
+                samples: args.fragment_length_samples,
+                threads: self
+                    .options
+                    .fragment_length_threads
+                    .unwrap_or(args.threads.max(1)),
+            }),
+            start_time,
+            start,
+        })
+    }
+
+    /// Name of a sample that has no other: the output directory's.
+    fn sample_name(&self) -> String {
+        let directory = || self.args.out_dir.file_name()?.to_str().map(str::to_owned);
+        let name = self.args.sample_name.clone().or_else(directory);
+        name.unwrap_or_else(|| "sample".into())
+    }
+
+    fn open_reads(&self, path: &Path, files: usize) -> kallistors::Result<Reads> {
         // The mapping threads need about half as many threads that decode their
         // reads, over all files. The classic engine has its own rule. A single
         // thread does everything itself.
-        let files = 1 + usize::from(reads2.is_some());
+        let threads = self.args.threads.max(1);
         let decoders = match threads {
             1 => Some(0),
             _ if self.classic => None,
             _ => Some((threads / 2 / files).max(2)),
         };
-        let open = |path: &Path| kallistors::io::open_fastq_reader_with(path, decoders);
-        let mut reader1 = open(reads1)?;
-        let mut reader2 = reads2.map(open).transpose()?;
+        kallistors::io::open_fastq_reader_with(path, decoders)
+    }
 
-        let start = Instant::now();
-        self.mark_phase("reads_begin");
-        let ec_counts = if let Some(reader2) = reader2.as_mut() {
+    fn map_reads(
+        &self,
+        index: &BifrostIndex,
+        reads1: &Path,
+        reads2: Option<&Path>,
+        options: PseudoalignOptions,
+    ) -> Result<EcCounts> {
+        let threads = self.args.threads.max(1);
+        let files = 1 + usize::from(reads2.is_some());
+        let mut reader1 = self.open_reads(reads1, files)?;
+        let mut reader2 = reads2
+            .map(|path| self.open_reads(path, files))
+            .transpose()?;
+        if let Some(reader2) = reader2.as_mut() {
             kallistors::pseudoalign::pseudoalign_paired_bifrost_with_options_threaded(
                 index,
                 &mut reader1,
                 reader2,
                 Strand::Unstranded,
-                self.options,
+                options,
                 threads,
             )
         } else {
@@ -359,274 +375,55 @@ impl QuantRun<'_> {
                 &mut reader1,
                 Strand::Unstranded,
                 self.filter,
-                self.options,
+                options,
                 threads,
             )
         }
-        .map_err(|err| anyhow!("pseudoalign failed: {err}"))?;
-
-        self.mark_phase("reads_end");
-        Ok(MappedSample {
-            counts: ec_counts,
-            start_time,
-            start,
-        })
+        .map_err(|err| anyhow!("pseudoalign failed: {err}"))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn h5_output<'a>(
-        &'a self,
-        target_names: &'a [&'a str],
-        reference: &QuantReference<'a>,
-        result: &'a kallistors::quant::QuantResult,
-        bootstrap_est_counts: &'a [&'a [f64]],
-        reads_processed: u64,
-        fragment_length_hist: Option<&'a [u32]>,
-        bias_observed: Option<&'a [u32]>,
-        start_time: &'a str,
-    ) -> kallistors::quant::H5QuantOutput<'a> {
-        kallistors::quant::H5QuantOutput {
-            target_names,
-            target_lengths: reference.lengths,
-            result,
-            bootstrap_est_counts,
-            reads_processed,
-            fragment_length_hist,
-            bias_observed,
-            index_version: reference.index_version,
-            kallisto_version: concat!("kallistors ", env!("CARGO_PKG_VERSION")),
-            call: &self.call,
-            start_time,
-        }
-    }
-
-    fn quantify_and_write<'names>(
+    /// Counts with the sample's own strand filter, and with all of them.
+    fn map_all_strands(
         &self,
-        mapped: MappedSample,
-        out_dir: &Path,
-        reference: &QuantReference<'_>,
-        load_names: impl FnOnce() -> kallistors::Result<Cow<'names, [String]>> + Send,
-    ) -> Result<()> {
-        let args = self.args;
-        let single = args.single;
-        let MappedSample {
-            counts: ec_counts,
-            start_time,
-            start,
-        } = mapped;
-        let (mean_fragment_length, fragment_length_sd) = if single {
-            (self.fragment_length, self.fragment_length_sd)
-        } else {
-            estimate_paired_fragment_lengths(&ec_counts).unwrap_or((200.0, 20.0))
-        };
-        if !single && let Some(stats) = ec_counts.fragment_length_stats.as_ref() {
-            eprintln!(
-                "[quant] fragment length estimate: {} observations, mean {:.3}, sd {:.3}",
-                stats.count(),
-                mean_fragment_length,
-                fragment_length_sd
-            );
+        index: &BifrostIndex,
+        reads1: &Path,
+        reads2: Option<&Path>,
+    ) -> Result<(EcCounts, StrandCounts)> {
+        if let Some(reads2) = reads2 {
+            let (mut counts, sides) =
+                kallistors::pseudoalign::pseudoalign_paired_bifrost_oriented_threaded(
+                    index,
+                    &mut self.open_reads(reads1, 2)?,
+                    &mut self.open_reads(reads2, 2)?,
+                    self.options,
+                    self.args.threads.max(1),
+                )
+                .map_err(|err| anyhow!("pseudoalign failed: {err}"))?;
+            let strands = stored::all_strands(&mut counts, sides);
+            return Ok((counts, strands));
         }
-        let unique = kallistors::pseudoalign::unique_pseudoaligned_reads(&ec_counts);
-        let kallistors::pseudoalign::EcCounts {
-            ec_list,
-            counts,
-            reads_processed,
-            reads_aligned,
-            bias,
-            fragment_length_stats: _,
-            fragment_length_hist,
-        } = ec_counts;
-        let ec_class_count = ec_list.len();
-        let ec_input = kallistors::quant::EcCountsInput {
-            ec_list: kallistors::ec::EcList { classes: ec_list },
-            counts,
-        };
-
-        let quant_options = kallistors::quant::QuantOptions {
-            mean_fragment_length,
-            fragment_length_sd,
-            bias: args.bias,
-            strand_specific: self.options.strand_specific,
-            ..kallistors::quant::QuantOptions::default()
-        };
-        // Single reads have no observed fragments and follow the given lengths.
-        let observed_lengths = fragment_length_hist.as_deref().filter(|_| !single);
-        let mut ec_input = Some(ec_input);
-        self.mark_phase("em_begin");
-        // Only the output needs the names, and all of the HDF5 file but the
-        // counts is known: a spare thread prepares both meanwhile.
-        let prepare = || -> kallistors::Result<_> {
-            let names = load_names()?;
-            let file = if !args.classic && args.threads > 1 && !args.plaintext && !args.bias {
-                let targets = names.iter().map(String::as_str).collect::<Vec<_>>();
-                let pending = kallistors::quant::QuantResult {
-                    est_counts: vec![0.0; targets.len()],
-                    tpm: Vec::new(),
-                    eff_lengths: kallistors::quant::effective_lengths(
-                        reference.lengths,
-                        observed_lengths,
-                        quant_options,
-                    )?,
-                    post_bias: None,
-                };
-                let samples = vec![pending.est_counts.as_slice(); args.bootstrap_samples];
-                kallistors::quant::PreparedH5::new(self.h5_output(
-                    &targets,
-                    reference,
-                    &pending,
-                    &samples,
-                    reads_processed,
-                    fragment_length_hist.as_deref(),
-                    None,
-                    &start_time,
-                ))?
-            } else {
-                None
+        if reads1 == Path::new("-") {
+            return Err(anyhow!(
+                "--all-strands maps single reads three times and needs a file"
+            ));
+        }
+        // One pass cannot apply the filter for fragment lengths as well.
+        let filters = [None, Some(StrandSpecific::FR), Some(StrandSpecific::RF)];
+        let map = |strand_specific| {
+            let options = PseudoalignOptions {
+                strand_specific,
+                ..self.options
             };
-            Ok((names, file))
+            self.map_reads(index, reads1, None, options)
         };
-        let mut quantify = || {
-            self.estimate(
-                &mut ec_input,
-                reference,
-                bias.as_ref(),
-                observed_lengths,
-                quant_options,
-            )
-        };
-        let (transcript_names, prepared_h5, result) = if args.threads > 1 {
-            std::thread::scope(|scope| -> Result<_> {
-                let prepared = scope.spawn(prepare);
-                let result = quantify()?;
-                self.mark_phase("em_end");
-                let (names, prepared_h5) = prepared
-                    .join()
-                    .map_err(|_| anyhow!("name reader panicked"))??;
-                Ok((names, prepared_h5, result))
-            })?
-        } else {
-            let result = quantify()?;
-            self.mark_phase("em_end");
-            let (names, prepared_h5) = prepare()?;
-            (names, prepared_h5, result)
-        };
-        let output_timing = kallistors::timing::scoped(kallistors::timing::Stage::QuantOutput);
-        fs::create_dir_all(out_dir)?;
-        let abundance_path = out_dir.join("abundance.tsv");
-        let run_info_path = out_dir.join("run_info.json");
-        let target_names = transcript_names
+        let mapped = filters.into_iter().map(map).collect::<Result<Vec<_>>>()?;
+        let own = filters
             .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>();
-        let write_tsv = || {
-            kallistors::quant::write_abundance_tsv_from_parts_threaded(
-                &abundance_path,
-                &target_names,
-                reference.lengths,
-                &result,
-                if args.plaintext || args.bootstrap_samples > 0 {
-                    args.threads
-                } else {
-                    args.threads.saturating_sub(1).max(1)
-                },
-            )
-        };
-
-        let write_other_outputs = || -> Result<()> {
-            let bootstrap_counts = match &ec_input {
-                Some(input) => self.bootstraps(input, &result.eff_lengths, quant_options)?,
-                None => Vec::new(),
-            };
-            if args.plaintext {
-                self.write_bootstrap_tsvs(
-                    &bootstrap_counts,
-                    out_dir,
-                    &target_names,
-                    reference,
-                    &result.eff_lengths,
-                )?;
-            }
-
-            if let Some(file) = prepared_h5 {
-                // Without bootstraps, the TSV is written at the same time.
-                let threads = if bootstrap_counts.is_empty() {
-                    1
-                } else {
-                    args.threads
-                };
-                let pool = rayon::ThreadPoolBuilder::new()
-                    .num_threads(threads)
-                    .build()?;
-                let path = out_dir.join("abundance.h5");
-                pool.install(|| file.write(&path, &result.est_counts, &bootstrap_counts))?;
-            } else if !args.plaintext {
-                let h5_path = out_dir.join("abundance.h5");
-                let bootstrap_counts = bootstrap_counts
-                    .iter()
-                    .map(Vec::as_slice)
-                    .collect::<Vec<_>>();
-                kallistors::quant::write_abundance_h5(
-                    &h5_path,
-                    self.h5_output(
-                        &target_names,
-                        reference,
-                        &result,
-                        &bootstrap_counts,
-                        reads_processed,
-                        fragment_length_hist.as_deref(),
-                        bias.as_ref().map(|counts| counts.counts.as_slice()),
-                        &start_time,
-                    ),
-                )?;
-            }
-
-            Ok(())
-        };
-        // Reserve one requested worker for HDF5 while TSV uses the remaining budget.
-        // Bootstraps use the full pool, so their path finishes TSV first.
-        if args.threads > 1 && !args.plaintext && args.bootstrap_samples == 0 {
-            std::thread::scope(|scope| -> Result<()> {
-                let tsv = scope.spawn(write_tsv);
-                let other = write_other_outputs();
-                tsv.join()
-                    .map_err(|_| anyhow!("abundance TSV writer panicked"))??;
-                other
-            })?;
-        } else {
-            write_tsv()?;
-            write_other_outputs()?;
-        }
-
-        let p_pseudoaligned = percent(reads_aligned, reads_processed);
-        let p_unique = percent(unique, reads_processed);
-        let run_info = kallistors::quant::RunInfo {
-            n_targets: transcript_names.len(),
-            n_bootstraps: args.bootstrap_samples,
-            n_processed: reads_processed,
-            n_pseudoaligned: reads_aligned,
-            n_unique: unique,
-            p_pseudoaligned,
-            p_unique,
-            kallisto_version: format!("kallistors {}", env!("CARGO_PKG_VERSION")),
-            index_version: reference.index_version,
-            kmer_length: reference.k as u32,
-            start_time,
-            call: self.call.clone(),
-        };
-        run_info.write_json_with_match_cache(&run_info_path, self.cache_allocation)?;
-        drop(output_timing);
-        self.mark_phase("output_end");
-
-        println!(
-            "processed: {}, aligned: {}, ecs: {}, time: {:.2?}",
-            reads_processed,
-            reads_aligned,
-            ec_class_count,
-            start.elapsed()
-        );
-        self.print_timings();
-        Ok(())
+            .position(|&f| f == self.options.strand_specific);
+        Ok(stored::combine_strands(
+            mapped,
+            own.expect("one of all filters"),
+        ))
     }
 }
 
@@ -640,23 +437,6 @@ fn resolve_reads(args: &QuantArgs) -> Result<(&Path, Option<&Path>)> {
     let reads1 = args.reads.first().ok_or_else(|| anyhow!("missing reads"))?;
     let reads2 = args.reads.get(1).map(|p| p.as_path());
     Ok((reads1.as_path(), reads2))
-}
-
-fn percent(numer: u64, denom: u64) -> f64 {
-    if denom == 0 {
-        0.0
-    } else {
-        numer as f64 * 100.0 / denom as f64
-    }
-}
-
-fn estimate_paired_fragment_lengths(
-    ec_counts: &kallistors::pseudoalign::EcCounts,
-) -> Option<(f64, f64)> {
-    let stats = ec_counts.fragment_length_stats.as_ref()?;
-    let mean = stats.mean()?;
-    let sd = stats.sd().unwrap_or(0.0);
-    Some((mean, sd))
 }
 
 fn format_start_time() -> String {

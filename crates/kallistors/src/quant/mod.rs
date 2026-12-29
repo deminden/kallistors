@@ -41,7 +41,8 @@ mod components;
 use compact_ids::CompactTranscriptIds;
 mod output;
 pub use output::{
-    H5QuantOutput, PreparedH5, RunInfo, write_abundance_h5, write_abundance_tsv,
+    BootstrapLayout, FragmentLengths, H5QuantOutput, PreparedH5, RunInfo, RunSettings,
+    SampledFragments, write_abundance_h5, write_abundance_h5_with, write_abundance_tsv,
     write_abundance_tsv_from_parts, write_abundance_tsv_from_parts_threaded,
 };
 

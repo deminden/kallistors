@@ -462,6 +462,9 @@ pub struct PseudoalignOptions {
     pub max_bias: usize,
     /// Paired fragment observations used for estimation; zero collects all.
     pub fragment_length_samples: usize,
+    /// Sample fragment lengths as a run with this many threads does. `None`
+    /// stands for the number of threads in use, as in original kallisto.
+    pub fragment_length_threads: Option<usize>,
     /// Aggregate exact-match cache allowance for bulk mapping workers.
     pub match_cache_size: MatchCacheSize,
     /// Count a read that repeats an earlier one like that one, without
@@ -490,6 +493,7 @@ impl Default for PseudoalignOptions {
             bias: false,
             max_bias: 1_000_000,
             fragment_length_samples: 10_000,
+            fragment_length_threads: None,
             match_cache_size: MatchCacheSize::AUTO,
             reuse_repeated_reads: false,
             investigation: InvestigationOptions::default(),

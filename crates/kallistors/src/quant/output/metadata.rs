@@ -23,9 +23,37 @@ pub struct RunInfo {
     pub call: String,
 }
 
+/// Settings to record beside the run's results.
+#[derive(Debug, Clone, Default)]
+pub struct RunSettings {
+    pub match_cache: Option<MatchCacheAllocation>,
+    pub fragment_lengths: Option<FragmentLengths>,
+}
+
+/// The distribution of fragment lengths in use.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FragmentLengths {
+    pub mean: f64,
+    pub sd: f64,
+    /// `None` if the values were given.
+    pub sampled: Option<SampledFragments>,
+}
+
+/// How fragment lengths were sampled from read pairs. For the same reads,
+/// `requested` and `threads` decide which fragments are in the sample.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SampledFragments {
+    pub fragments: u64,
+    /// Zero for all fragments.
+    pub requested: usize,
+    /// Threads of the run whose sample it is, see
+    /// `PseudoalignOptions::fragment_length_threads`.
+    pub threads: usize,
+}
+
 impl RunInfo {
     pub fn write_json(&self, path: &Path) -> Result<()> {
-        self.write_json_inner(path, None)
+        self.write_json_with_settings(path, &RunSettings::default())
     }
 
     /// Include requested and effective match-cache allocation for reproducibility.
@@ -34,10 +62,15 @@ impl RunInfo {
         path: &Path,
         cache: MatchCacheAllocation,
     ) -> Result<()> {
-        self.write_json_inner(path, Some(cache))
+        let settings = RunSettings {
+            match_cache: Some(cache),
+            ..RunSettings::default()
+        };
+        self.write_json_with_settings(path, &settings)
     }
 
-    fn write_json_inner(&self, path: &Path, cache: Option<MatchCacheAllocation>) -> Result<()> {
+    /// Include all settings that are given.
+    pub fn write_json_with_settings(&self, path: &Path, settings: &RunSettings) -> Result<()> {
         let file = File::create(path)?;
         let mut writer = BufWriter::new(file);
         let mut entries = vec![
@@ -54,12 +87,23 @@ impl RunInfo {
             ("start_time", self.start_time.to_json()),
             ("call", self.call.to_json()),
         ];
-        if let Some(cache) = cache {
+        if let Some(cache) = settings.match_cache {
             entries.push(("match_cache", format!(
                 "{{\"policy\":{},\"requested_bytes\":{},\"allocated_bytes\":{},\"bytes_per_worker\":{},\"workers\":{}}}",
                 cache.policy().to_string().to_json(), cache.requested_bytes(),
                 cache.total_bytes(), cache.bytes_per_worker(), cache.workers(),
             )));
+        }
+        if let Some(lengths) = settings.fragment_lengths {
+            let sampled = lengths.sampled.map_or(String::new(), |sampled| {
+                format!(
+                    ",\"sampled\":{},\"requested_samples\":{},\"sampling_threads\":{}",
+                    sampled.fragments, sampled.requested, sampled.threads,
+                )
+            });
+            let (mean, sd) = (lengths.mean.to_json(), lengths.sd.to_json());
+            let value = format!("{{\"mean\":{mean},\"sd\":{sd}{sampled}}}");
+            entries.push(("fragment_lengths", value));
         }
         writeln!(writer, "{{")?;
         for (idx, (key, value)) in entries.iter().enumerate() {

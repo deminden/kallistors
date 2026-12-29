@@ -27,12 +27,35 @@ pub struct H5QuantOutput<'a> {
     pub start_time: &'a str,
 }
 
+/// How bootstrap samples are stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BootstrapLayout {
+    /// As in original kallisto: `/bootstrap/bs0` and so on, each with a value
+    /// in double precision for every transcript.
+    #[default]
+    Vectors,
+    /// `/bootstrap_matrix/est_counts` in single precision, with a relative
+    /// error below 1e-5. It has a row for
+    /// each transcript that is not zero in all samples, and a column for each
+    /// sample. `/bootstrap_matrix/transcripts` has the transcripts' numbers,
+    /// which count from zero in the order of `/aux/ids`.
+    Matrix,
+}
+
 pub fn write_abundance_h5(path: &Path, output: H5QuantOutput<'_>) -> Result<()> {
-    fs::write(path, build_h5(output)?)?;
+    write_abundance_h5_with(path, BootstrapLayout::Vectors, output)
+}
+
+pub fn write_abundance_h5_with(
+    path: &Path,
+    layout: BootstrapLayout,
+    output: H5QuantOutput<'_>,
+) -> Result<()> {
+    fs::write(path, build_h5(layout, output)?)?;
     Ok(())
 }
 
-pub(super) fn build_h5(output: H5QuantOutput<'_>) -> Result<Vec<u8>> {
+pub(super) fn build_h5(layout: BootstrapLayout, output: H5QuantOutput<'_>) -> Result<Vec<u8>> {
     // Dataset names, shapes and signed integer widths are the kallisto file
     // contract. Reject out-of-range counters rather than silently narrowing them.
     let mut file = FileBuilder::new();
@@ -95,15 +118,45 @@ pub(super) fn build_h5(output: H5QuantOutput<'_>) -> Result<Vec<u8>> {
     );
     file.add_group(aux.finish());
 
-    if !output.bootstrap_est_counts.is_empty() {
+    let samples = output.bootstrap_est_counts;
+    if layout == BootstrapLayout::Matrix && !samples.is_empty() {
+        let mut group = file.create_group("bootstrap_matrix");
+        let kept: Vec<usize> = (0..output.target_lengths.len())
+            .filter(|&t| samples.iter().any(|sample| sample[t] != 0.0))
+            .collect();
+        let numbers: Vec<i32> = kept.iter().map(|&t| t as i32).collect();
+        write_h5_i32(group.create_dataset("transcripts"), &numbers);
+        let rows = kept.iter();
+        let values: Vec<f32> = rows
+            .flat_map(|&t| samples.iter().map(move |sample| short(sample[t])))
+            .collect();
+        let shape = [kept.len() as u64, samples.len() as u64];
+        let dataset = group.create_dataset("est_counts");
+        dataset.with_f32_data(&values).with_shape(&shape);
+        if !kept.is_empty() {
+            let rows = (4 * CHUNK).div_ceil(samples.len()).min(kept.len());
+            dataset
+                .with_chunks(&[rows as u64, shape[1]])
+                .with_shuffle()
+                .with_deflate(DeflateLevel::Four);
+        }
+        file.add_group(group.finish());
+    } else if !samples.is_empty() {
         let mut bootstrap = file.create_group("bootstrap");
-        for (idx, counts) in output.bootstrap_est_counts.iter().enumerate() {
+        for (idx, counts) in samples.iter().enumerate() {
             write_h5_f64(bootstrap.create_dataset(&format!("bs{idx}")), counts);
         }
         file.add_group(bootstrap.finish());
     }
 
     file.finish().map_err(h5_error)
+}
+
+/// A value with 16 binary digits after the first. The zeros after them make
+/// files smaller.
+fn short(value: f64) -> f32 {
+    const LAST: u32 = 1 << (f32::MANTISSA_DIGITS - 1 - 16);
+    f32::from_bits(((value as f32).to_bits() + LAST / 2) & !(LAST - 1))
 }
 
 fn write_h5_f64(dataset: &mut DatasetBuilder, values: &[f64]) {

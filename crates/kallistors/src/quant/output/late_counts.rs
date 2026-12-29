@@ -15,7 +15,7 @@ use flate2::{Compression, write::ZlibEncoder};
 use hdf5_pure::{Chunk, File};
 use rayon::prelude::*;
 
-use super::hdf5::{CHUNK, H5QuantOutput, build_h5, h5_error};
+use super::hdf5::{BootstrapLayout, CHUNK, H5QuantOutput, build_h5, h5_error};
 use crate::{Error, Result};
 
 /// Superblock of version 2 or 3: where it has the file's size and its checksum.
@@ -52,7 +52,7 @@ impl PreparedH5 {
             return Ok(None);
         }
         let samples = output.bootstrap_est_counts.len();
-        let bytes = build_h5(output)?;
+        let bytes = build_h5(BootstrapLayout::Vectors, output)?;
         let file = File::from_bytes(bytes.clone()).map_err(h5_error)?;
         let chunks = std::iter::once("est_counts".into())
             .chain((0..samples).map(|i| format!("bootstrap/bs{i}")))

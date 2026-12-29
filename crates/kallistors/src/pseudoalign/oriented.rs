@@ -22,12 +22,14 @@ use crate::{Error, Result};
 /// `EcCounts`, followed by one for every class in `extra_classes`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OrientationCounts {
-    /// Classes that occur in one orientation only.
+    /// Classes without fragments in the run's own counts.
     pub extra_classes: Vec<Vec<u32>>,
     /// Fragments that `StrandSpecific::FR` keeps, by class.
     pub forward: Vec<u32>,
     /// Fragments that `StrandSpecific::RF` keeps, by class.
     pub reverse: Vec<u32>,
+    /// Fragments without a filter, by class.
+    pub unstranded: Vec<u32>,
 }
 
 impl OrientationCounts {
@@ -74,7 +76,7 @@ pub(super) fn check(index: &BifrostIndex, options: PseudoalignOptions) -> Result
             "orientation counts do not support these mapping options".into(),
         ));
     }
-    if !index.has_strand_annotations() {
+    if !index.has_strand_annotations() && !index.flat_ec.has_strands() {
         return Err(Error::UnsupportedFeature(
             "orientation counts need an index loaded with strand annotations".into(),
         ));
@@ -284,18 +286,25 @@ pub(super) fn merge(
             sum(&[FORWARD, FORWARD_PART], at),
             sum(&[REVERSE, REVERSE_PART], at),
         );
+        let all = sum(&[FORWARD, REVERSE, OTHER], at);
         if count != 0 {
             target.ec_list.push(class);
             target.counts.push(count);
             result.forward.push(sides.0);
             result.reverse.push(sides.1);
-        } else if sides != (0, 0) {
+            result.unstranded.push(all);
+        } else if sides != (0, 0) || all != 0 {
             result.extra_classes.push(class);
-            extra.push(sides);
+            extra.push((sides, all));
         }
     }
-    result.forward.extend(extra.iter().map(|sides| sides.0));
-    result.reverse.extend(extra.iter().map(|sides| sides.1));
+    result
+        .forward
+        .extend(extra.iter().map(|(sides, _)| sides.0));
+    result
+        .reverse
+        .extend(extra.iter().map(|(sides, _)| sides.1));
+    result.unstranded.extend(extra.iter().map(|(_, all)| all));
     result
 }
 

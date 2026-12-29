@@ -212,6 +212,11 @@ impl FlatEcIndex {
         }
     }
 
+    /// Whether blocks have the strands of their transcripts.
+    pub(crate) fn has_strands(&self) -> bool {
+        self.strands.is_some()
+    }
+
     /// A block's transcripts and their strands, if the index has them.
     #[inline]
     pub(crate) fn strand_block(
