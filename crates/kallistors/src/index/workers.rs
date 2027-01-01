@@ -30,7 +30,7 @@ impl IndexWorkers {
         // SAFETY: this predicate accepts any live pointer and transfers no
         // ownership. System-allocator hosts must not initialize worker heaps.
         if allocation.is_empty()
-            || !unsafe { libmimalloc_sys::mi_is_in_heap_region(allocation.as_ptr().cast()) }
+            || !unsafe { libmimalloc_sys::mi_any_heap_contains(allocation.as_ptr().cast()) }
         {
             return;
         }

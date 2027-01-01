@@ -27,8 +27,8 @@ hdf5-pure = "0.49.0"
 rayon = "1.12.0"
 crossbeam-channel = "0.5.17"
 time = { version = "0.3.55", features = ["formatting", "local-offset"] }
-mimalloc = { version = "0.1.52", features = ["local_dynamic_tls"], optional = true }
-libmimalloc-sys = { version = "0.1.49", features = ["extended", "local_dynamic_tls"], optional = true }
+mimalloc = { version = "3.7.3", features = ["local_dynamic_tls"], optional = true }
+libmimalloc-sys = { version = "3.7.3", features = ["local_dynamic_tls"], optional = true }
 noodles-bam = "0.101.0"
 noodles-bgzf = "0.55.0"
 noodles-core = "0.21.0"
