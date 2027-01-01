@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.11.1
+
+See the [0.11.1 release notes](docs/releases/0.11.1.md).
+
+### Changed
+
+- `abundance.h5` is 16 to 18% smaller without bootstrap samples and 6% with 50, with the same values.
+- Updated hdf5-pure to 0.49, mimalloc to 3.7, which needs less memory, and flate2, anyhow and thiserror. Results are identical.
+
 ## 0.11.0
 
 See the [0.11.0 release notes](docs/releases/0.11.0.md).

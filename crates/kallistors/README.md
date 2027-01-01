@@ -123,7 +123,7 @@ for sequence-specific bias correction during quantification.
 
 ```toml
 [dependencies]
-kallistors = "0.11.0"
+kallistors = "0.11.1"
 ```
 
 The library exposes index construction/loading, pseudoalignment and transcript quantification.
@@ -142,6 +142,6 @@ outside the supported surface. Long-read filtering is available for BUS workflow
 - [Supported behavior and compatibility limits](https://github.com/deminden/kallistors/blob/main/docs/compatibility.md)
 - [Class files](https://github.com/deminden/kallistors/blob/main/docs/class-files.md) and [bootstrap samples](https://github.com/deminden/kallistors/blob/main/docs/bootstraps.md)
 - [Match-cache memory settings](https://github.com/deminden/kallistors/blob/main/docs/match-cache.md)
-- [0.11.0 release notes](https://github.com/deminden/kallistors/blob/v0.11.0/docs/releases/0.11.0.md)
+- [0.11.1 release notes](https://github.com/deminden/kallistors/blob/v0.11.1/docs/releases/0.11.1.md)
 
 Licensed under the MIT License; see the included `LICENSE` file.

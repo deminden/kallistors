@@ -53,8 +53,8 @@ false, with fewer than 5% in all six simulated data sets.
 
 | `abundance.h5` with `-b 100` | Vectors (default) | `--bootstrap-matrix` |
 | --- | ---: | ---: |
-| Airway library, 277,101 expressed transcripts | 150 MB | 64 MB |
-| Muscle library | 100 MB | 44 MB |
+| Airway library, 277,101 expressed transcripts | 146 MB | 62 MB |
+| Muscle library | 96 MB | 43 MB |
 
 **Tools for kallisto output do not find samples in this layout**, which is why it is not the default. Convert the file, as shown below, if you need them later.
 

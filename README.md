@@ -169,7 +169,7 @@ implemented. See [compatibility](docs/compatibility.md) and the
 
 ```toml
 [dependencies]
-kallistors = "0.11.0"
+kallistors = "0.11.1"
 ```
 
 The library builds and loads indexes, maps reads on your threads or its own, counts both library orientations in one pass, estimates abundances and
@@ -186,7 +186,7 @@ reads and writes class files. See the [examples](docs/development.md#using-the-r
 | [Compatibility](docs/compatibility.md) | Differences from kallisto |
 | [Performance](docs/performance.md) and [benchmarks](docs/benchmarks.md) | Measurements and how to repeat them |
 | [Development](docs/development.md) | Rust examples, tests and source layout |
-| [Release notes](docs/releases/0.11.0.md) and [changelog](CHANGELOG.md) | What changed |
+| [Release notes](docs/releases/0.11.1.md) and [changelog](CHANGELOG.md) | What changed |
 
 ## Contributing
 
