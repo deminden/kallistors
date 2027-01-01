@@ -93,7 +93,7 @@ fn same(a: &Path, b: &Path, draws: usize) {
     assert_eq!(table(a), table(b));
     let [first, second] = [a, b].map(|d| hdf5_pure::File::open(d.join("abundance.h5")).unwrap());
     let values =
-        |file: &hdf5_pure::File, name: &str| file.dataset(name).unwrap().read_f64().unwrap();
+        |file: &hdf5_pure::File, name: &str| file.dataset(name).unwrap().read::<f64>().unwrap();
     let mut names = vec!["est_counts".to_owned(), "aux/eff_lengths".to_owned()];
     names.extend((0..draws).map(|draw| format!("bootstrap/bs{draw}")));
     for name in names {
@@ -394,13 +394,13 @@ fn a_matrix_has_the_bootstrap_samples_of_expressed_transcripts() {
         .map(|out| hdf5_pure::File::open(files.path(out).join("abundance.h5")).unwrap());
     assert!(matrix.dataset("bootstrap/bs0").is_err());
     let rows = matrix.dataset("bootstrap_matrix/transcripts").unwrap();
-    let rows = rows.read_i32().unwrap();
+    let rows = rows.read::<i32>().unwrap();
     let counts = matrix.dataset("bootstrap_matrix/est_counts").unwrap();
     assert_eq!(counts.shape().unwrap(), [rows.len() as u64, 4]);
-    let counts = counts.read_f32().unwrap();
+    let counts = counts.read::<f32>().unwrap();
     for draw in 0..4 {
         let vector = vectors.dataset(&format!("bootstrap/bs{draw}")).unwrap();
-        for (transcript, &value) in vector.read_f64().unwrap().iter().enumerate() {
+        for (transcript, &value) in vector.read::<f64>().unwrap().iter().enumerate() {
             let row = rows.iter().position(|&row| row as usize == transcript);
             let stored = row.map_or(0.0, |row| f64::from(counts[row * 4 + draw]));
             assert!((stored - value).abs() <= 1e-5 * value, "{stored} {value}");

@@ -144,14 +144,14 @@ fn find_index(bytes: &[u8], chunks: &[Chunk]) -> Option<ChunkIndex> {
     let [first, second, ..] = chunks else {
         return None;
     };
-    memchr::memmem::find_iter(bytes, &first.address.to_le_bytes()).find_map(|at| {
+    memchr::memmem::find_iter(bytes, &first.address().get().to_le_bytes()).find_map(|at| {
         let start = at.checked_sub(INDEX_PREFIX)?;
         if !bytes[start..].starts_with(b"FADB") {
             return None;
         }
         // The address, a size of up to eight bytes and the filter mask.
         let entry = (13..=20)
-            .find(|entry| bytes[at + entry..].starts_with(&second.address.to_le_bytes()))?;
+            .find(|entry| bytes[at + entry..].starts_with(&second.address().get().to_le_bytes()))?;
         let index = start..at + chunks.len() * entry;
         has_checksum(bytes, index.clone()).then_some(ChunkIndex {
             bytes: index,

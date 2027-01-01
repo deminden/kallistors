@@ -2,9 +2,12 @@
 
 use std::borrow::Cow;
 use std::fs;
+use std::num::NonZeroU32;
 use std::path::Path;
 
-use hdf5_pure::{CharacterSet, DatasetBuilder, Datatype, DeflateLevel, FileBuilder, StringPadding};
+use hdf5_pure::{
+    CharacterSet, DatasetBuilder, Datatype, DeflateLevel, FileBuilder, StringPadding, StringType,
+};
 
 use super::super::QuantResult;
 use crate::{Error, Result};
@@ -132,7 +135,7 @@ pub(super) fn build_h5(layout: BootstrapLayout, output: H5QuantOutput<'_>) -> Re
             .collect();
         let shape = [kept.len() as u64, samples.len() as u64];
         let dataset = group.create_dataset("est_counts");
-        dataset.with_f32_data(&values).with_shape(&shape);
+        dataset.with_data(&values).with_shape(&shape);
         if !kept.is_empty() {
             let rows = (4 * CHUNK).div_ceil(samples.len()).min(kept.len());
             dataset
@@ -160,30 +163,23 @@ fn short(value: f64) -> f32 {
 }
 
 fn write_h5_f64(dataset: &mut DatasetBuilder, values: &[f64]) {
-    dataset
-        .with_f64_data(values)
-        .with_shape(&[values.len() as u64]);
+    dataset.with_data(values).with_shape(&[values.len() as u64]);
     set_h5_chunking(dataset, values.len());
 }
 
 fn write_h5_i32(dataset: &mut DatasetBuilder, values: &[i32]) {
-    dataset
-        .with_i32_data(values)
-        .with_shape(&[values.len() as u64]);
+    dataset.with_data(values).with_shape(&[values.len() as u64]);
     set_h5_chunking(dataset, values.len());
 }
 
 fn write_h5_string_vec(dataset: &mut DatasetBuilder, values: &[&str]) {
-    let width = values
-        .iter()
-        .map(|value| value.len())
-        .max()
-        .unwrap_or(0)
-        .saturating_add(1)
-        .max(1);
+    let longest = values.iter().map(|value| value.len()).max().unwrap_or(0);
+    // With a zero byte after the longest.
+    let size = NonZeroU32::MIN.saturating_add(longest as u32);
+    let width = size.get() as usize;
     dataset
         .with_compound_data(
-            fixed_ascii_type(width),
+            fixed_ascii_type(size),
             fixed_string_bytes(values, width),
             values.len() as u64,
         )
@@ -199,12 +195,8 @@ fn set_h5_chunking(dataset: &mut DatasetBuilder, len: usize) {
     }
 }
 
-fn fixed_ascii_type(width: usize) -> Datatype {
-    Datatype::String {
-        size: width as u32,
-        padding: StringPadding::NullTerminate,
-        charset: CharacterSet::Ascii,
-    }
+fn fixed_ascii_type(size: NonZeroU32) -> Datatype {
+    StringType::new(size, StringPadding::NullTerminate, CharacterSet::Ascii).into()
 }
 
 fn fixed_string_bytes(values: &[&str], width: usize) -> Vec<u8> {

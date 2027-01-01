@@ -49,15 +49,15 @@ fn compare_samples(batch: &Path, separate: &Path) {
         "bootstrap/bs1",
     ] {
         assert_eq!(
-            batch.dataset(name).unwrap().read_f64().unwrap(),
-            separate.dataset(name).unwrap().read_f64().unwrap(),
+            batch.dataset(name).unwrap().read::<f64>().unwrap(),
+            separate.dataset(name).unwrap().read::<f64>().unwrap(),
             "{name}"
         );
     }
-    let histogram = batch.dataset("aux/fld").unwrap().read_i32().unwrap();
+    let histogram = batch.dataset("aux/fld").unwrap().read::<i32>().unwrap();
     assert_eq!(
         histogram,
-        separate.dataset("aux/fld").unwrap().read_i32().unwrap()
+        separate.dataset("aux/fld").unwrap().read::<i32>().unwrap()
     );
 }
 
